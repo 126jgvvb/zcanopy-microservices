@@ -79,6 +79,21 @@ export class PropertyEntity {
   @Column({default:''})
   propertyType!: string;
 
+  @Column({default:'rent'})
+  listingKind!: string;
+
+  @Column({type:'int',nullable:true})
+  bedrooms!: number | null;
+
+  @Column({type:'int',nullable:true})
+  bathrooms!: number | null;
+
+  @Column({type:'text',nullable:true})
+  measurement!: string | null;
+
+  @Column({type:'float',nullable:true})
+  areaSqm!: number | null;
+
   @Column({type:'json',nullable:true})
   imageUrl!: string[];
 

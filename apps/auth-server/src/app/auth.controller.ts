@@ -15,7 +15,14 @@ export class AuthController {
     return this.authService.login(dto);
   }
 
-@GrpcMethod('AuthService', 'LoginBroker')
+  @GrpcMethod('AuthService', 'IssueBrokerToken')
+  async IssueBrokerToken(dto: { id: string; email: string; username?: string; brokerCode?: string; customerId?: string }): Promise<any> {
+    this.logger.log(`IssueBrokerToken called for broker ${dto.id}`);
+    return this.authService.issueBrokerToken(dto);
+  }
+
+  @GrpcMethod('AuthService', 'LoginBroker')
+
   async LoginBroker(dto: BrokerLoginDto): Promise<any> {
     this.logger.log(`Broker login attempt for code ${dto.brokerCode}`);
     return this.authService.loginBroker(dto);

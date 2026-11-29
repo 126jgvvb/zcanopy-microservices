@@ -4,6 +4,7 @@ package auth.v1;
 
 service AuthService {
   rpc Login (LoginRequest) returns (LoginResponse);
+  rpc IssueBrokerToken (IssueBrokerTokenRequest) returns (LoginResponse);
   rpc LoginBroker (LoginBrokerRequest) returns (LoginBrokerResponse);
   rpc LoginBrokerGoogle (LoginBrokerRequest) returns (LoginBrokerResponse);
   rpc RefreshToken (RefreshTokenRequest) returns (LoginResponse);
@@ -54,6 +55,7 @@ message LoginResponse {
   string role = 6;
   string type = 7;
   string brokerCode = 8;
+  string customerId = 9;
 }
 
 message RefreshTokenRequest {
@@ -192,6 +194,14 @@ message ActiveCustomerSession {
 message GetActiveCustomerSessionsResponse {
   repeated ActiveCustomerSession sessions = 1;
   int32 total = 2;
+}
+
+message IssueBrokerTokenRequest {
+  string id = 1;
+  string email = 2;
+  string username = 3;
+  string brokerCode = 4;
+  string customerId = 5;
 }
 
 message SetupBrokerRequest {

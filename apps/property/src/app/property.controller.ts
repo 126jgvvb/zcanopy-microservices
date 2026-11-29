@@ -9,6 +9,8 @@ interface SearchRequest {
   location?: string;
   radius?: number;
   propertyType?: string;
+  listingKind?: string;
+  hasVideoTour?: boolean;
   limit?: number;
 }
 
@@ -18,6 +20,8 @@ interface TrackRequest {
   lng: number;
   radiusKm: number;
   propertyType?: string;
+  listingKind?: string;
+  hasVideoTour?: boolean;
 }
 
 interface UpdatePropertyRequest {
@@ -26,6 +30,11 @@ interface UpdatePropertyRequest {
   description?: string;
   location?: string;
   propertyType?: string;
+  listingKind?: string;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
+  measurement?: string | null;
+  areaSqm?: number | null;
   imageUrl?: string[];
   videoUrl?: string[];
   lat?: number;
@@ -68,7 +77,7 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'GetProperties')
-  async getProperties(dto: { page: number; limit: number; brokerCode?: string; location?: string; sortBy?: string; sortOrder?: string; minAmount?: number; maxAmount?: number; fromDate?: string; toDate?: string }) {
+  async getProperties(dto: { page: number; limit: number; brokerCode?: string; location?: string; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; sortBy?: string; sortOrder?: string; minAmount?: number; maxAmount?: number; fromDate?: string; toDate?: string; id?: string }) {
     this.logger.log(`Received get-properties request`);
     return this.propertyService.getProperties(dto);
   }
@@ -86,7 +95,7 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'RecordSearch')
-  async recordSearch(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; filters?: any; resultPropertyIds?: string[]; resultCount?: number; minPrice?: number; maxPrice?: number; subCounty?: string; district?: string }) {
+  async recordSearch(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; filters?: any; resultPropertyIds?: string[]; resultCount?: number; minPrice?: number; maxPrice?: number; subCounty?: string; district?: string }) {
     this.logger.log(`Received record-search request for customer ${dto.customerId}`);
     return this.propertyService.recordSearch(dto);
   }
@@ -136,7 +145,7 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'GetCustomerProperties')
-  async getCustomerProperties(dto: { customerId: string; page: number; limit: number; lat?: number; lng?: number; radiusKm?: number; propertyType?: string; minPrice?: number; maxPrice?: number; location?: string; brokerCode?: string; brokerBrandName?: string; subCounty?: string; district?: string; fromDate?: string; toDate?: string }) {
+  async getCustomerProperties(dto: { customerId: string; page: number; limit: number; lat?: number; lng?: number; radiusKm?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; minPrice?: number; maxPrice?: number; location?: string; brokerCode?: string; brokerBrandName?: string; subCounty?: string; district?: string; fromDate?: string; toDate?: string }) {
     this.logger.log(`Received get-customer-properties request for customer ${dto.customerId}`);
      const result= this.propertyService.getCustomerProperties(dto);
 
@@ -371,7 +380,7 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'SearchProperties')
-  async searchProperties(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; subCounty?: string; district?: string; minPrice?: number; maxPrice?: number; page?: number; limit?: number; lat?: number; lng?: number; radiusKm?: number }) {
+  async searchProperties(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; subCounty?: string; district?: string; minPrice?: number; maxPrice?: number; page?: number; limit?: number; lat?: number; lng?: number; radiusKm?: number }) {
     this.logger.log(`Received search-properties request for customer ${dto.customerId}`);
     return this.propertyService.searchProperties(dto);
   }

@@ -30,7 +30,11 @@ export class PropertyController {
   @ApiOperation({ summary: 'Get all properties' })
   async getProperties(@Query() query: any) {
     this.logger.log(`Get properties request: ${JSON.stringify(query)}`);
-    return this.proxyService.forwardToProperty('GetProperties', query);
+    const mapped = { ...query };
+    if (mapped.hasVideoTour !== undefined) {
+      mapped.hasVideoTour = mapped.hasVideoTour === true || mapped.hasVideoTour === 'true';
+    }
+    return this.proxyService.forwardToProperty('GetProperties', mapped);
   }
 
   @Get('locations')

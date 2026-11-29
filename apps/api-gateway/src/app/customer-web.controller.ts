@@ -1,4 +1,4 @@
-import { Controller, Logger, Get, Post, Put, Body, Query, UseGuards, Req } from '@nestjs/common';
+import { Controller, Logger, Get, Post, Put, Body, Query, Param, UseGuards, Req, BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { HttpService } from '@nestjs/axios';
 import { lastValueFrom } from 'rxjs';
@@ -20,6 +20,105 @@ export class CustomerWebController {
 
   private getCustomerId(req: any): string {
     return req.user?.customerId;
+  }
+
+  @Post('broker-upgrade')
+  @ApiOperation({ summary: 'Upgrade the authenticated customer account to a broker account' })
+  async brokerUpgrade(@Req() req: any, @Body() body: any) {
+    const customerId = this.getCustomerId(req);
+    if (!customerId) {
+      throw new UnauthorizedException('Customer session required');
+    }
+
+    const email = body.email || req.user?.email;
+    const fullName = body.fullName || req.user?.name || req.user?.username;
+    const phoneNumber = body.phoneNumber || req.user?.phoneNumber;
+    const deviceId = body.deviceId || req.headers?.['x-device-id'];
+
+    if (!fullName || !email || !phoneNumber) {
+      throw new BadRequestException('fullName, email and phoneNumber are required');
+    }
+
+    const brokerResult: any = await this.proxyService.forwardToBroker('UpgradeCustomerToBroker', {
+      customerId,
+      fullName,
+      email,
+      phoneNumber,
+      brokerBrandName: body.brokerBrandName,
+      idFrontUrl: body.idFrontUrl,
+      idBackUrl: body.idBackUrl,
+      legalName: body.legalName,
+      idNumber: body.idNumber,
+      deviceId,
+    });
+
+    if (!brokerResult?.success) {
+      throw new BadRequestException(brokerResult?.message || 'Broker upgrade failed');
+    }
+
+    let sessionToken = brokerResult.sessionToken;
+    let sessionId = brokerResult.sessionId;
+    let expiresAt = brokerResult.expiresAt;
+    let ttlSeconds = brokerResult.ttlSeconds;
+
+    if (deviceId && !sessionToken) {
+      const session: any = await this.proxyService.forwardToAuth('IssueBrokerSession', {
+        brokerCode: brokerResult.brokerCode,
+        deviceId,
+      });
+      sessionToken = session?.sessionToken;
+      sessionId = session?.sessionId;
+      expiresAt = session?.expiresAt;
+      ttlSeconds = session?.ttlSeconds;
+    }
+
+    const tokenResult: any = await this.proxyService.forwardToAuth('IssueBrokerToken', {
+      id: brokerResult.id,
+      email: brokerResult.email,
+      username: brokerResult.username,
+      brokerCode: brokerResult.brokerCode,
+      customerId,
+    });
+
+    return {
+      success: true,
+      message: brokerResult.message || 'Broker account created',
+      broker: brokerResult.broker,
+      brokerCode: brokerResult.brokerCode,
+      customerId,
+      accessToken: tokenResult?.accessToken,
+      refreshToken: tokenResult?.refreshToken,
+      role: tokenResult?.role,
+      type: tokenResult?.type,
+      sessionToken,
+      sessionId,
+      deviceId: brokerResult.deviceId || deviceId,
+      expiresAt,
+      ttlSeconds,
+    };
+  }
+
+  @Get('broker/:brokerCode/summary')
+  @Public()
+  @ApiOperation({ summary: 'Get public, non-contact broker summary' })
+  async brokerSummary(@Param('brokerCode') brokerCode: string) {
+    const result: any = await this.proxyService.forwardToBroker('GetBrokerByCode', { brokerCode });
+    const broker = result?.broker ?? result;
+    if (!broker || typeof broker !== 'object') return { broker: null };
+
+    const rawVerified = broker.isVerified ?? broker.verified ?? broker.isVerifiedBroker;
+    const isVerified = rawVerified === true ||
+      rawVerified === 1 ||
+      rawVerified === 'true' ||
+      rawVerified === '1' ||
+      rawVerified === 'approved';
+
+    return {
+      broker: {
+        createdAt: broker.createdAt ?? broker.created_at ?? null,
+        isVerified,
+      },
+    };
   }
 
   @Post('register')
@@ -77,6 +176,8 @@ export class CustomerWebController {
       lng: query.lng ? Number(query.lng) : undefined,
       radiusKm: query.radiusKm ? Number(query.radiusKm) : undefined,
       propertyType: query.propertyType,
+      listingKind: query.listingKind,
+      hasVideoTour: query.hasVideoTour === true || query.hasVideoTour === 'true' ? true : undefined,
     });
   }
 
@@ -94,6 +195,8 @@ export class CustomerWebController {
       lng: query.lng ? Number(query.lng) : undefined,
       radiusKm: query.radiusKm ? Number(query.radiusKm) : undefined,
       propertyType: query.propertyType,
+      listingKind: query.listingKind,
+      hasVideoTour: query.hasVideoTour === true || query.hasVideoTour === 'true' ? true : undefined,
     });
   }
 
@@ -107,6 +210,8 @@ export class CustomerWebController {
       page: Number(query.page) || 1,
       limit: Math.min(Number(query.limit) || 12, 12),
       propertyType: query.propertyType,
+      listingKind: query.listingKind,
+      hasVideoTour: query.hasVideoTour === true || query.hasVideoTour === 'true' ? true : undefined,
       location: query.location,
       brokerCode: query.brokerCode,
       brokerBrandName: query.brokerBrandName,

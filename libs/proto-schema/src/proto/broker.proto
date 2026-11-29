@@ -42,6 +42,7 @@ service BrokerService{
   rpc DeleteBrokerAccount (DeleteBrokerAccountRequest) returns (DeleteBrokerAccountResponse);
   rpc GetSubscriptionDetails (GetSubscriptionDetailsRequest) returns (GetSubscriptionDetailsResponse);
   rpc RegisterBroker (RegisterBrokerRequest) returns (RegisterBrokerResponse);
+  rpc UpgradeCustomerToBroker (UpgradeCustomerToBrokerRequest) returns (UpgradeCustomerToBrokerResponse);
   rpc SendBrokerOtp (SendBrokerOtpRequest) returns (SendBrokerOtpResponse);
   rpc VerifyBrokerOtp (VerifyBrokerOtpRequest) returns (VerifyBrokerOtpResponse);
   rpc VerifyOtp (VerifyOtpRequest) returns (VerifyOtpResponse);
@@ -587,6 +588,7 @@ message Broker {
   string deviceId = 21;
   string subscriptionExpiresAt = 22;
   string brokerBrandName = 23;
+  string customerId = 24;
 }
 
 message RegisterBrokerRequest {
@@ -601,6 +603,33 @@ message RegisterBrokerResponse {
   bool success = 1;
   string message = 2;
   int32 expiresInSeconds = 3;
+}
+
+message UpgradeCustomerToBrokerRequest {
+  string customerId = 1;
+  string fullName = 2;
+  string email = 3;
+  string phoneNumber = 4;
+  string brokerBrandName = 5;
+  string idFrontUrl = 6;
+  string idBackUrl = 7;
+  string legalName = 8;
+  string idNumber = 9;
+  string deviceId = 10;
+}
+
+message UpgradeCustomerToBrokerResponse {
+  bool success = 1;
+  string message = 2;
+  string id = 3;
+  string email = 4;
+  string username = 5;
+  string brokerCode = 6;
+  string customerId = 7;
+  string sessionToken = 8;
+  string sessionId = 9;
+  string deviceId = 10;
+  Broker broker = 11;
 }
 
 message SendBrokerOtpRequest {

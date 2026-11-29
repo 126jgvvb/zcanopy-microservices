@@ -33,6 +33,7 @@ export interface LoginResponse {
   role: string;
   type: 'admin' | 'broker';
   brokerCode?: string;
+  customerId?: string;
 }
 
 export interface CustomerSessionResponse {
@@ -236,6 +237,38 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       };
     } catch (err) {
       this.logger.error(`Login failed for ${dto.email}:`, err);
+      throw err;
+    }
+  }
+
+  async issueBrokerToken(dto: { id: string; email: string; username?: string; brokerCode?: string; customerId?: string }): Promise<LoginResponse> {
+    try {
+      if (!dto.id || !dto.email) {
+        throw new BadRequestException('id and email are required to issue a broker token');
+      }
+
+      const payload: JwtPayload = {
+        sub: dto.id,
+        email: dto.email,
+        role: 'broker',
+        type: 'broker',
+        brokerCode: dto.brokerCode,
+        customerId: dto.customerId,
+      };
+
+      return {
+        accessToken: this.jwtService.sign(payload, { expiresIn: '15m' }),
+        refreshToken: this.jwtService.sign(payload, { expiresIn: '7d' }),
+        id: dto.id,
+        email: dto.email,
+        username: dto.username || '',
+        role: dto.brokerCode ? `broker,${dto.brokerCode}` : 'broker',
+        type: 'broker',
+        brokerCode: dto.brokerCode,
+        customerId: dto.customerId,
+      };
+    } catch (err) {
+      this.logger.error(`Failed to issue broker token for ${dto.email}:`, err);
       throw err;
     }
   }

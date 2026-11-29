@@ -100,6 +100,11 @@ message CreatePropertyRequest {
   string price=17;
   double lat = 18;
   double lng = 19;
+  string listingKind = 20;
+  int32 bedrooms = 21;
+  int32 bathrooms = 22;
+  string measurement = 23;
+  double areaSqm = 24;
 }
 
 message CreatePropertyResponse {
@@ -139,6 +144,8 @@ message GetPropertiesRequest {
   string subCounty = 11;
   string district = 12;
   string id = 13;
+  string listingKind = 14;
+  bool hasVideoTour = 15;
 }
 
 message GetPropertiesResponse {
@@ -163,6 +170,11 @@ message UpdatePropertyRequest {
   double price = 14;
   double brokerBookingFee = 15;
   bool showOnLandingPage = 16;
+  string listingKind = 17;
+  int32 bedrooms = 18;
+  int32 bathrooms = 19;
+  string measurement = 20;
+  double areaSqm = 21;
 }
 
 message UpdatePropertyResponse {
@@ -222,6 +234,12 @@ message Property {
   double brokerBookingFee = 19;
   string brokerBrandName = 20;
   bool showOnLandingPage = 21;
+  string listingKind = 22;
+  int32 bedrooms = 23;
+  int32 bathrooms = 24;
+  string measurement = 25;
+  double areaSqm = 26;
+  bool hasVideoTour = 27;
 }
 
 message GetPropertyLocationsRequest {}
@@ -244,6 +262,8 @@ message RecordSearchRequest {
   string location = 3;
   double radius = 4;
   string propertyType = 5;
+  string listingKind = 6;
+  bool hasVideoTour = 7;
 }
 
 message RecordSearchResponse {
@@ -275,6 +295,8 @@ message FindNearbyPropertiesRequest {
   string propertyType = 4;
   int32 page = 5;
   int32 limit = 6;
+  string listingKind = 7;
+  bool hasVideoTour = 8;
 }
 
 message FindNearbyPropertiesResponse {
@@ -300,6 +322,12 @@ message NearbyProperty {
   BookingState bookingState = 15;
   int32 totalBrokerProperties = 16;
   bool showOnLandingPage = 17;
+  string listingKind = 18;
+  int32 bedrooms = 19;
+  int32 bathrooms = 20;
+  string measurement = 21;
+  double areaSqm = 22;
+  bool hasVideoTour = 23;
 }
 
 message TrackNearbyPropertiesRequest {
@@ -362,6 +390,8 @@ message GetCustomerPropertiesRequest {
   double maxPrice = 14;
   string fromDate = 15;
   string toDate = 16;
+  string listingKind = 17;
+  bool hasVideoTour = 18;
 }
 
 message GetCustomerPropertiesResponse {
@@ -444,6 +474,12 @@ message GetPropertyDetailsForCustomerResponse {
   string brokerPhone = 17;
   string brokerName = 18;
   bool canBook = 19;
+  string listingKind = 20;
+  int32 bedrooms = 21;
+  int32 bathrooms = 22;
+  string measurement = 23;
+  double areaSqm = 24;
+  bool hasVideoTour = 25;
 }
 
 message GetCustomerBookingsRequest {
@@ -840,6 +876,8 @@ message SearchPropertiesRequest {
   double lat = 12;
   double lng = 13;
   double radiusKm = 14;
+  string listingKind = 15;
+  bool hasVideoTour = 16;
 }
 
 message SearchPropertiesResponse {
@@ -875,6 +913,12 @@ message GetPublicPropertyDetailsResponse {
   double price = 20;
   double brokerBookingFee = 21;
   string brokerBrandName = 22;
+  string listingKind = 23;
+  int32 bedrooms = 24;
+  int32 bathrooms = 25;
+  string measurement = 26;
+  double areaSqm = 27;
+  bool hasVideoTour = 28;
 }
 
 message UpdateCustomerSearchCustomerIdRequest {

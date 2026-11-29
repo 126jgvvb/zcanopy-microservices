@@ -1,8 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { BrokerService } from './broker.service';
 import { GrpcMethod } from '@nestjs/microservices';
-import { LoginBrokerDto, SetupBrokerAccountDto, VerifyBrokerOtpDto, VerifyOtpDto, GetBrokerByCodeDto, GetBrokerByIdDto, SearchBrokersDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, ResendOtpDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, CreateBrokerSessionDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, RequestOtpDto, RegisterBrokerDto, SendBrokerOtpDto, ValidateBrokerDto } from './dtos/broker-dto';
-import { GrpcMethod } from '@nestjs/microservices';
+import { LoginBrokerDto, SetupBrokerAccountDto, VerifyBrokerOtpDto, VerifyOtpDto, GetBrokerByCodeDto, GetBrokerByIdDto, SearchBrokersDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, ResendOtpDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, CreateBrokerSessionDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, RequestOtpDto, RegisterBrokerDto, SendBrokerOtpDto, ValidateBrokerDto, UpgradeCustomerToBrokerDto } from './dtos/broker-dto';
 
 @Controller()
 export class BrokerController {
@@ -20,6 +19,12 @@ export class BrokerController {
   async registerBroker(dto: RegisterBrokerDto) {
     this.logger.log(`RegisterBroker called for ${dto.email}`);
     return this.brokerService.registerBroker(dto);
+  }
+
+  @GrpcMethod('BrokerService','UpgradeCustomerToBroker')
+  async upgradeCustomerToBroker(dto: UpgradeCustomerToBrokerDto) {
+    this.logger.log(`UpgradeCustomerToBroker called for customer=${dto.customerId}`);
+    return this.brokerService.upgradeCustomerToBroker(dto);
   }
 
   @GrpcMethod('BrokerService','SendBrokerOtp')

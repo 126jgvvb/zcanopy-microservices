@@ -126,6 +126,9 @@ subscriptionTier!:string;
   heldBalance!:number;
 
   @Column({ nullable: true })
+  customerId?: string;
+
+  @Column({ nullable: true })
   googleId?:string;
 
   @Column({ nullable: true })

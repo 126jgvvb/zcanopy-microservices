@@ -46,6 +46,11 @@ export interface CreatePropertyDto {
   title?: string;
   description?: string;
   propertyType?: string;
+  listingKind?: string;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
+  measurement?: string | null;
+  areaSqm?: number | null;
   imageUrl?: string[];
   videoUrl: string[];
   location: string;
@@ -119,6 +124,8 @@ export interface FindNearbyDto {
   lng: number;
   radiusKm: number;
   propertyType?: string;
+  listingKind?: string;
+  hasVideoTour?: boolean;
   page?: number;
   limit?: number;
 }
@@ -260,6 +267,21 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     return String(Math.floor(Math.random() * (max - min + 1)) + min);
   }
 
+  private normalizeListingKind(value?: string): 'sale' | 'rent' {
+    const normalized = String(value ?? '').trim().toLowerCase();
+    if (['sale', 'sell', 'buy', 'forsale', 'for-sale', 'for_sale'].includes(normalized)) {
+      return 'sale';
+    }
+    if (['rent', 'rental', 'forrent', 'for-rent', 'for_rent'].includes(normalized)) {
+      return 'rent';
+    }
+    return 'rent';
+  }
+
+  private hasVideoTour(p: PropertyEntity): boolean {
+    return Array.isArray(p.videoUrl) && p.videoUrl.filter(Boolean).length > 0;
+  }
+
   async createProperty(dto: CreatePropertyDto): Promise<PropertyEntity> {
     try {
       if (
@@ -322,6 +344,11 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         title: dto.title ?? 'Default Property',
         description: dto.description ?? 'Auto-created property for verified broker',
         propertyType: dto.propertyType ?? 'RESIDENTIAL',
+        listingKind: this.normalizeListingKind(dto.listingKind),
+        bedrooms: dto.bedrooms ?? null,
+        bathrooms: dto.bathrooms ?? null,
+        measurement: dto.measurement ?? null,
+        areaSqm: dto.areaSqm ?? null,
         imageUrl: dto.imageUrl ?? [],
         videoUrl: dto.videoUrl ?? [],
         location: dto.location ?? 'Unknown',
@@ -1050,7 +1077,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getProperties(query: { page: number; limit: number; brokerCode?: string; location?: string; propertyType?: string; subCounty?: string; district?: string; sortBy?: string; sortOrder?: string; minAmount?: number; maxAmount?: number; fromDate?: string; toDate?: string; id?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; updatedAt?: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; bookingState: BookingState | null }>; total: number }> {
+  async getProperties(query: { page: number; limit: number; brokerCode?: string; location?: string; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; subCounty?: string; district?: string; sortBy?: string; sortOrder?: string; minAmount?: number; maxAmount?: number; fromDate?: string; toDate?: string; id?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; updatedAt?: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; bookingState: BookingState | null }>; total: number }> {
     try {
       const page = Number(query.page) || 1;
       const limit = Number(query.limit) || 10;
@@ -1079,6 +1106,18 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
 
       if (query.propertyType) {
         qb.andWhere('property.propertyType ILIKE :propertyType', { propertyType: query.propertyType });
+      }
+
+      if (query.listingKind) {
+        const listingKind = this.normalizeListingKind(query.listingKind);
+        qb.andWhere(
+          `LOWER(property.listingKind) = :listingKind${listingKind === 'rent' ? ' OR property.listingKind IS NULL' : ''}`,
+          { listingKind },
+        );
+      }
+
+      if (query.hasVideoTour === true) {
+        qb.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
       }
 
       if (query.fromDate) {
@@ -1120,6 +1159,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
           title: p.title,
           description: p.description,
           propertyType: p.propertyType,
+          listingKind: this.normalizeListingKind(p.listingKind),
+          bedrooms: p.bedrooms ?? null,
+          bathrooms: p.bathrooms ?? null,
+          measurement: p.measurement ?? null,
+          areaSqm: p.areaSqm ?? null,
+          hasVideoTour: this.hasVideoTour(p),
           location: p.location,
           brokersUniqueCode: p.brokersUniqueCode,
           isAvailable: p.isAvailable,
@@ -1159,6 +1204,11 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       if (dto.subCounty != null) updateData.subCounty = dto.subCounty;
       if (dto.district != null) updateData.district = dto.district;
       if (dto.propertyType != null) updateData.propertyType = dto.propertyType;
+      if (dto.listingKind != null) updateData.listingKind = this.normalizeListingKind(dto.listingKind);
+      if (dto.bedrooms != null) updateData.bedrooms = dto.bedrooms;
+      if (dto.bathrooms != null) updateData.bathrooms = dto.bathrooms;
+      if (dto.measurement != null) updateData.measurement = dto.measurement;
+      if (dto.areaSqm != null) updateData.areaSqm = dto.areaSqm;
       if (dto.imageUrl != null) {
         updateData.imageUrl = dto.imageUrl;
         updateData.photoCount = dto.imageUrl.length;
@@ -1400,6 +1450,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       title: p.title,
       description: p.description,
       propertyType: p.propertyType,
+      listingKind: this.normalizeListingKind(p.listingKind),
+      bedrooms: p.bedrooms ?? null,
+      bathrooms: p.bathrooms ?? null,
+      measurement: p.measurement ?? null,
+      areaSqm: p.areaSqm ?? null,
+      hasVideoTour: this.hasVideoTour(p),
       location: p.location,
       brokersUniqueCode: p.brokersUniqueCode,
       subCounty: p.subCounty ?? null,
@@ -1512,7 +1568,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async findNearbyProperties(dto: FindNearbyDto): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; distanceKm: number | null }>; total: number }> {
+  async findNearbyProperties(dto: FindNearbyDto): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; distanceKm: number | null }>; total: number }> {
     try {
       const page = Number(dto.page) || 1;
       const limit = Number(dto.limit) || 10;
@@ -1529,8 +1585,21 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         query.andWhere('property.propertyType ILIKE :propertyType', { propertyType: dto.propertyType });
       }
 
+            if (dto.listingKind) {
+        const listingKind = this.normalizeListingKind(dto.listingKind);
+        query.andWhere(
+          `LOWER(property.listingKind) = :listingKind${listingKind === 'rent' ? ' OR property.listingKind IS NULL' : ''}`,
+          { listingKind },
+        );
+      }
+
+      if (dto.hasVideoTour === true) {
+        query.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
+      }
+
       query.andWhere(
         `(${earthRadius} * acos(cos(radians(:lat)) * cos(radians((property.postgis_spatial_field->>'lat')::numeric)) * cos(radians((property.postgis_spatial_field->>'lng')::numeric) - radians(:lng)) + sin(radians(:lat)) * sin(radians((property.postgis_spatial_field->>'lat')::numeric)))) <= :radius`,
+
         { lat: dto.lat, lng: dto.lng, radius: radiusKm }
       );
 
@@ -1563,6 +1632,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
             title: p.title,
             description: p.description,
             propertyType: p.propertyType,
+            listingKind: this.normalizeListingKind(p.listingKind),
+            bedrooms: p.bedrooms ?? null,
+            bathrooms: p.bathrooms ?? null,
+            measurement: p.measurement ?? null,
+            areaSqm: p.areaSqm ?? null,
+            hasVideoTour: this.hasVideoTour(p),
             location: p.location,
             brokersUniqueCode: p.brokersUniqueCode,
             isAvailable: p.isAvailable,
@@ -1586,7 +1661,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async searchProperties(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; subCounty?: string; district?: string; minPrice?: number; maxPrice?: number; page?: number; limit?: number; lat?: number; lng?: number; radiusKm?: number; brokerBrandName?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; updatedAt?: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; bookingState: BookingState | null; distanceKm?: number | null }>; total: number }> {
+  async searchProperties(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; subCounty?: string; district?: string; minPrice?: number; maxPrice?: number; page?: number; limit?: number; lat?: number; lng?: number; radiusKm?: number; brokerBrandName?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; updatedAt?: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; bookingState: BookingState | null; distanceKm?: number | null }>; total: number }> {
     try {
       const page = Number(dto.page) || 1;
       const limit = Number(dto.limit) || 12;
@@ -1614,6 +1689,18 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         qb.andWhere('property.propertyType ILIKE :propertyType', { propertyType: dto.propertyType });
       }
 
+      if (dto.listingKind) {
+        const listingKind = this.normalizeListingKind(dto.listingKind);
+        qb.andWhere(
+          `LOWER(property.listingKind) = :listingKind${listingKind === 'rent' ? ' OR property.listingKind IS NULL' : ''}`,
+          { listingKind },
+        );
+      }
+
+      if (dto.hasVideoTour === true) {
+        qb.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
+      }
+
       if (dto.subCounty) {
         qb.andWhere('property.subCounty ILIKE :subCounty', { subCounty: `%${dto.subCounty}%` });
       }
@@ -1623,16 +1710,10 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (dto.minPrice != null || dto.maxPrice != null) {
-        qb.andWhere(
-          `EXISTS (
-            SELECT 1 FROM jsonb_array_elements(property.allowedViewers) AS viewer
-            WHERE (viewer->>'amount')::numeric BETWEEN :minPrice AND :maxPrice
-          )`,
-          {
-            minPrice: dto.minPrice ?? 0,
-            maxPrice: dto.maxPrice ?? Number.MAX_SAFE_INTEGER,
-          },
-        );
+        const minPrice = Number(dto.minPrice ?? 0);
+        const maxPrice = Number(dto.maxPrice ?? Number.MAX_SAFE_INTEGER);
+        qb.andWhere('property.price >= :minPrice', { minPrice });
+        qb.andWhere('property.price <= :maxPrice', { maxPrice });
       }
 
       if (dto.lat != null && dto.lng != null && dto.radiusKm) {
@@ -1672,6 +1753,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
             title: p.title,
             description: p.description,
             propertyType: p.propertyType,
+            listingKind: this.normalizeListingKind(p.listingKind),
+            bedrooms: p.bedrooms ?? null,
+            bathrooms: p.bathrooms ?? null,
+            measurement: p.measurement ?? null,
+            areaSqm: p.areaSqm ?? null,
+            hasVideoTour: this.hasVideoTour(p),
             location: p.location,
             brokersUniqueCode: p.brokersUniqueCode,
             isAvailable: p.isAvailable,
@@ -1702,6 +1789,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         location: dto.location,
         radius: dto.radius,
         propertyType: dto.propertyType,
+        listingKind: dto.listingKind,
+        hasVideoTour: dto.hasVideoTour,
         subCounty: dto.subCounty,
         district: dto.district,
         minPrice: dto.minPrice,
@@ -1745,7 +1834,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getCustomerProperties(dto: { customerId: string; page: number; limit: number; lat?: number; lng?: number; radiusKm?: number; propertyType?: string; minPrice?: number; maxPrice?: number; location?: string; brokerCode?: string; brokerBrandName?: string; subCounty?: string; district?: string; fromDate?: string; toDate?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
+    async getCustomerProperties(dto: { customerId: string; page: number; limit: number; lat?: number; lng?: number; radiusKm?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; minPrice?: number; maxPrice?: number; location?: string; brokerCode?: string; brokerBrandName?: string; subCounty?: string; district?: string; fromDate?: string; toDate?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
+
   
     this.logger.log(`Getting customer properties for customer ${dto.customerId}`);
     this.logger.log(`Page: ${dto.page}, Limit: ${dto.limit}`);
@@ -1764,6 +1854,18 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
 
       if (dto.propertyType) {
         query = query.andWhere('property.propertyType ILIKE :propertyType', { propertyType: dto.propertyType });
+      }
+
+      if (dto.listingKind) {
+        const listingKind = this.normalizeListingKind(dto.listingKind);
+        query = query.andWhere(
+          `LOWER(property.listingKind) = :listingKind${listingKind === 'rent' ? ' OR property.listingKind IS NULL' : ''}`,
+          { listingKind },
+        );
+      }
+
+      if (dto.hasVideoTour === true) {
+        query = query.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
       }
 
       if (dto.location) {
@@ -1839,7 +1941,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       const hasFilter = [
         dto.brokerCode, dto.brokerBrandName, dto.subCounty, dto.district,
         dto.minPrice, dto.maxPrice, dto.fromDate, dto.toDate,
-        dto.lat, dto.lng, dto.radiusKm, dto.propertyType, dto.location,
+        dto.lat, dto.lng, dto.radiusKm, dto.propertyType, dto.listingKind,
+        dto.hasVideoTour, dto.location,
       ].some(v => v !== undefined && v !== '');
 
       if (hasFilter) {
@@ -1849,6 +1952,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
           location: dto.location || '',
           radius: dto.radiusKm,
           propertyType: dto.propertyType || '',
+          listingKind: dto.listingKind,
+          hasVideoTour: dto.hasVideoTour,
           filters: {
             brokerCode: dto.brokerCode,
             brokerBrandName: dto.brokerBrandName,
@@ -1861,6 +1966,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
             lat: dto.lat,
             lng: dto.lng,
             radiusKm: dto.radiusKm,
+            listingKind: dto.listingKind,
+            hasVideoTour: dto.hasVideoTour,
           },
           resultPropertyIds: properties.map(p => p.id),
           resultCount: total,
@@ -2233,6 +2340,12 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
         title: property.title,
         description: property.description,
         propertyType: property.propertyType,
+        listingKind: this.normalizeListingKind(property.listingKind),
+        bedrooms: property.bedrooms ?? null,
+        bathrooms: property.bathrooms ?? null,
+        measurement: property.measurement ?? null,
+        areaSqm: property.areaSqm ?? null,
+        hasVideoTour: this.hasVideoTour(property),
         location: property.location,
         brokersUniqueCode: property.brokersUniqueCode,
         isAvailable: property.isAvailable,
@@ -2276,6 +2389,12 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
         title: property.title,
         description: property.description,
         propertyType: property.propertyType,
+        listingKind: this.normalizeListingKind(property.listingKind),
+        bedrooms: property.bedrooms ?? null,
+        bathrooms: property.bathrooms ?? null,
+        measurement: property.measurement ?? null,
+        areaSqm: property.areaSqm ?? null,
+        hasVideoTour: this.hasVideoTour(property),
         location: property.location,
         brokersUniqueCode: property.brokersUniqueCode,
         isAvailable: property.isAvailable,
@@ -2785,7 +2904,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async recordSearch(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; filters?: any; resultPropertyIds?: string[]; resultCount?: number; minPrice?: number; maxPrice?: number; subCounty?: string; district?: string }): Promise<{ success: boolean }> {
+  async recordSearch(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; filters?: any; resultPropertyIds?: string[]; resultCount?: number; minPrice?: number; maxPrice?: number; subCounty?: string; district?: string }): Promise<{ success: boolean }> {
     try {
       const now = new Date();
       const oneMinuteAgo = new Date(now.getTime() - 60 * 1000);

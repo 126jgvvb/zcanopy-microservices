@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
-import { BrokerDto, RequestOtpDto, ResendOtpDto, LoginBrokerDto, CreateBrokerSessionDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, GetBrokerByCodeDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, SetupBrokerAccountDto, SearchBrokersDto, ValidateBrokerDto, GetBrokerByIdDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, RegisterBrokerDto, SendBrokerOtpDto, VerifyBrokerOtpDto } from './dtos/broker-dto';
+import { BrokerDto, RequestOtpDto, ResendOtpDto, LoginBrokerDto, CreateBrokerSessionDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, GetBrokerByCodeDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, SetupBrokerAccountDto, SearchBrokersDto, ValidateBrokerDto, GetBrokerByIdDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, RegisterBrokerDto, SendBrokerOtpDto, VerifyBrokerOtpDto, UpgradeCustomerToBrokerDto } from './dtos/broker-dto';
 import { BrokerEntity } from '../entity/broker.entity';
 import { PayoutsEntity } from '../entity/payouts.entity';
 import { BrokerWalletTransactionEntity } from '../entity/broker-wallet-transaction.entity';
@@ -988,6 +988,122 @@ private getEmptyBroker(): any {
             return this.toPlainBroker(newBroker);
         } catch (err) {
             this.logger.error(`Failed to create broker:`, err);
+            throw err;
+        }
+    }
+
+    async upgradeCustomerToBroker(dto: UpgradeCustomerToBrokerDto) {
+        try {
+            if (!dto.customerId || !dto.fullName || !dto.email || !dto.phoneNumber) {
+                throw new BadRequestException('customerId, fullName, email and phoneNumber are required');
+            }
+
+            const existingByCustomer = await this.brokerRepo.findOne({ where: { customerId: dto.customerId } });
+            if (existingByCustomer) {
+                const { password: _pw, ...sanitized } = existingByCustomer;
+                const session = dto.deviceId
+                    ? await this.createBrokerSession({ brokerCode: existingByCustomer.brokerCode, deviceId: dto.deviceId })
+                    : null;
+
+                return {
+                    success: true,
+                    alreadyUpgraded: true,
+                    message: 'Customer is already registered as a broker',
+                    id: existingByCustomer.id,
+                    email: existingByCustomer.email,
+                    username: existingByCustomer.username,
+                    brokerCode: existingByCustomer.brokerCode,
+                    customerId: existingByCustomer.customerId,
+                    broker: this.toPlainBroker(sanitized),
+                    ...(session || {}),
+                };
+            }
+
+            const existingByEmail = await this.brokerRepo.findOne({ where: { email: dto.email } });
+            if (existingByEmail) {
+                throw new BadRequestException('A broker account with this email already exists');
+            }
+
+            const subscriptionTier = 'prop';
+            const subscriptionLimits = this.getSubscriptionLimits(subscriptionTier);
+            const brokerCode = await this.generateUniqueBrokerCode();
+            const id = await this.generateUniqueBrokerId();
+            const images = [dto.idFrontUrl, dto.idBackUrl].filter(Boolean) as string[];
+
+            const newBroker = this.brokerRepo.create({
+                id,
+                customerId: dto.customerId,
+                username: dto.fullName,
+                phoneNumber: dto.phoneNumber,
+                email: dto.email,
+                brokerImage: dto.idFrontUrl || null,
+                ninImages: images,
+                brokerCode,
+                password: this.hashPassword(randomUUID()),
+                brokerBrandName: dto.brokerBrandName?.trim() || dto.fullName,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+                isActive: true,
+                isDeleted: false,
+                isVerified: false,
+                subscriptionTier,
+                maxProperties: subscriptionLimits.maxProperties,
+                maxPhotosPerProperty: subscriptionLimits.maxPhotosPerProperty,
+                maxVideosPerProperty: subscriptionLimits.maxVideosPerProperty,
+                maxVideoSizeMB: subscriptionLimits.maxVideoSizeMB,
+                isEmailVerified: true,
+                isPhoneVerified: true,
+            });
+
+            await this.brokerRepo.save(newBroker);
+
+            this.redisClient.emit('broker_code_created', {
+                brokerId: newBroker.id,
+                username: newBroker.username,
+                email: newBroker.email,
+                brokerCode: newBroker.brokerCode,
+            });
+            this.redisClient.emit('broker_created', {
+                brokerId: newBroker.id,
+                username: newBroker.username,
+                email: newBroker.email,
+                phoneNumber: newBroker.phoneNumber,
+                brokerCode: newBroker.brokerCode,
+                createdAt: newBroker.createdAt,
+                customerId: newBroker.customerId,
+            });
+            this.redisClient.emit('create_broker_wallet', {
+                brokerCode: newBroker.brokerCode,
+                phoneNumber: newBroker.phoneNumber,
+                currency: 'UGX',
+                brokerId: newBroker.id,
+            });
+
+            const session = dto.deviceId
+                ? await this.createBrokerSession({ brokerCode, deviceId: dto.deviceId })
+                : null;
+            if (session?.sessionId) {
+                await this.brokerRepo.update(newBroker.id, {
+                    currentSessionId: session.sessionId,
+                    lastLogin: new Date(),
+                    updatedAt: new Date(),
+                });
+            }
+
+            const { password: _password, ...sanitized } = newBroker;
+            return {
+                success: true,
+                message: 'Broker account created for customer',
+                id: newBroker.id,
+                email: newBroker.email,
+                username: newBroker.username,
+                brokerCode: newBroker.brokerCode,
+                customerId: newBroker.customerId,
+                broker: this.toPlainBroker(sanitized),
+                ...(session || {}),
+            };
+        } catch (err) {
+            this.logger.error(`Failed to upgrade customer to broker:`, err);
             throw err;
         }
     }

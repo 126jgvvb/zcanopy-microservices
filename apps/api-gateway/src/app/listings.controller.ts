@@ -96,6 +96,8 @@ export class ListingsController {
       location: query.location,
       radius: query.radius ? Number(query.radius) : undefined,
       propertyType: query.propertyType,
+      listingKind: query.listingKind,
+      hasVideoTour: query.hasVideoTour === true || query.hasVideoTour === 'true' ? true : undefined,
       subCounty: query.subCounty,
       district: query.district,
       minPrice: query.minPrice ? Number(query.minPrice) : undefined,

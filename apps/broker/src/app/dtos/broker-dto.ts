@@ -133,6 +133,19 @@ export class RegisterBrokerDto {
   googleId?: string;
 }
 
+export class UpgradeCustomerToBrokerDto {
+  customerId!: string;
+  fullName!: string;
+  email!: string;
+  phoneNumber!: string;
+  brokerBrandName?: string;
+  idFrontUrl?: string;
+  idBackUrl?: string;
+  legalName?: string;
+  idNumber?: string;
+  deviceId?: string;
+}
+
 export class SendBrokerOtpDto {
   email!: string;
   phoneNumber!: string;
