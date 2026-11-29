@@ -8,7 +8,7 @@ import { BrokerFcmTokenEntity } from '../entity/broker-fcm-token.entity';
 import { LandlordVerificationEntity } from '../entity/landlord-verification.entity';
 import { LandlordRegistryEntity } from '../entity/landlord-registry.entity';
 import { LandlordRegistryPhoneEntity } from '../entity/landlord-registry-phone.entity';
-import { Repository, In } from 'typeorm';
+import { Repository, In, ILike } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ClientGrpc } from '@nestjs/microservices';
 import { OtpStoreService } from './otp/otp-store.service';
@@ -131,6 +131,7 @@ export class BrokerService implements OnModuleInit, OnModuleDestroy {
         email: broker.email || '',
         phoneNumber: broker.phoneNumber || '',
         brokerCode: broker.brokerCode || '',
+        customerId: broker.customerId || '',
         subscriptionTier: broker.subscriptionTier || '',
         
         // Booleans must strictly be true or false (never undefined or null)
@@ -164,7 +165,7 @@ export class BrokerService implements OnModuleInit, OnModuleDestroy {
 // Fallback helper to prevent client crashes when returning empty data payloads
 private getEmptyBroker(): any {
     return {
-        id: '', username: '', email: '', phoneNumber: '', brokerCode: '', subscriptionTier: '',
+        id: '', username: '', email: '', phoneNumber: '', brokerCode: '', customerId: '', subscriptionTier: '',
         isVerified: false, isEmailVerified: false, isPhoneVerified: false, isActive: false, isDeleted: false,
         location: '', title: '', brokerImage: '', googleId: '', deviceId: '', brokerBrandName: '',
         walletBalance: 0.0,
@@ -1019,7 +1020,10 @@ private getEmptyBroker(): any {
                 };
             }
 
-            const existingByEmail = await this.brokerRepo.findOne({ where: { email: dto.email } });
+            // Store a canonical email so Google OAuth can link an upgraded
+            // customer by verified email even if the customer typed mixed case.
+            const normalizedEmail = dto.email.trim().toLowerCase();
+            const existingByEmail = await this.brokerRepo.findOne({ where: { email: ILike(normalizedEmail) } });
             if (existingByEmail) {
                 throw new BadRequestException('A broker account with this email already exists');
             }
@@ -1035,7 +1039,7 @@ private getEmptyBroker(): any {
                 customerId: dto.customerId,
                 username: dto.fullName,
                 phoneNumber: dto.phoneNumber,
-                email: dto.email,
+                email: normalizedEmail,
                 brokerImage: dto.idFrontUrl || null,
                 ninImages: images,
                 brokerCode,
@@ -4148,9 +4152,10 @@ private getEmptyBroker(): any {
                 // Google sign-in for an account that was created with a password
                 // but has no Google link yet: link it by the verified email.
                 if (!broker && email) {
+                    // ILike covers brokers created before upgrade emails were
+                    // normalized, so mixed-case records still link correctly.
                     const normalizedEmail = email.trim().toLowerCase();
-                    const byEmail = (await this.brokerRepo.findOne({ where: { email: normalizedEmail } }))
-                        || (await this.brokerRepo.findOne({ where: { email: email.trim() } }))
+                    const byEmail = (await this.brokerRepo.findOne({ where: { email: ILike(normalizedEmail) } }))
                         || undefined;
 
                     if (byEmail) {

@@ -5,6 +5,9 @@ import { ProxyService } from './proxy.service';
 const PUBLIC_WEB_PATHS = [
   '/api/web/auth/login',
   '/api/web/auth/broker/login',
+  '/api/web/auth/broker/google',
+  '/api/web/auth/broker/email-login',
+  '/api/web/auth/broker/handoff',
   '/api/web/auth/broker/setup',
   '/api/web/auth/refresh',
   '/api/web/session/validate',

@@ -1,6 +1,8 @@
 import { Controller, Logger, Get, Post, Put, Body, Query, Param, UseGuards, Req, BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { HttpService } from '@nestjs/axios';
+import { JwtService } from '@nestjs/jwt';
+import { randomUUID } from 'crypto';
 import { lastValueFrom } from 'rxjs';
 import { timeout } from 'rxjs/operators';
 import { ProxyService } from './proxy.service';
@@ -16,6 +18,7 @@ export class CustomerWebController {
   constructor(
     private readonly proxyService: ProxyService,
     private readonly httpService: HttpService,
+    private readonly jwtService: JwtService,
   ) {}
 
   private getCustomerId(req: any): string {
@@ -80,12 +83,34 @@ export class CustomerWebController {
       customerId,
     });
 
+    // The broker dashboard lives on a different origin, so its localStorage is
+    // not shared with the storefront. Issue a short-lived, purpose-bound token
+    // that the dashboard can exchange for its normal 7-day web session.
+    const brokerIdentity = {
+      sub: brokerResult.id,
+      email: brokerResult.email,
+      role: 'broker',
+      username: brokerResult.username,
+      brokerCode: brokerResult.brokerCode,
+      customerId,
+    };
+    const token = this.jwtService.sign(brokerIdentity, { expiresIn: '7d' });
+    const handoffToken = this.jwtService.sign(
+      { ...brokerIdentity, purpose: 'broker-handoff', jti: randomUUID() },
+      { expiresIn: '10m' },
+    );
+
     return {
       success: true,
       message: brokerResult.message || 'Broker account created',
       broker: brokerResult.broker,
       brokerCode: brokerResult.brokerCode,
       customerId,
+      alreadyUpgraded: !!brokerResult.alreadyUpgraded,
+      // `token` is what the broker dashboard stores; `handoffToken` is only
+      // passed in the URL hash and exchanged at /web/auth/broker/handoff.
+      token,
+      handoffToken,
       accessToken: tokenResult?.accessToken,
       refreshToken: tokenResult?.refreshToken,
       role: tokenResult?.role,

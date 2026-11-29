@@ -211,6 +211,49 @@ export class WebAuthController {
     };
   }
 
+  @Post('broker/handoff')
+  @ApiOperation({ summary: 'Exchange a customer-upgrade handoff token for a broker web session' })
+  async webBrokerHandoff(@Body() body: { handoffToken?: string; token?: string }) {
+    const handoffToken = body?.handoffToken || body?.token;
+    if (!handoffToken) {
+      throw new BadRequestException('handoffToken is required');
+    }
+
+    let claims: any;
+    try {
+      claims = this.jwtService.verify(handoffToken);
+    } catch {
+      throw new UnauthorizedException('Broker handoff token is invalid or expired');
+    }
+
+    if (claims?.purpose !== 'broker-handoff' || claims?.role !== 'broker' || !claims?.brokerCode) {
+      throw new UnauthorizedException('Broker handoff token is not valid for broker sign-in');
+    }
+
+    const payload = {
+      sub: claims.sub,
+      email: claims.email,
+      role: 'broker',
+      username: claims.username,
+      brokerCode: claims.brokerCode,
+      customerId: claims.customerId,
+    };
+    const token = this.jwtService.sign(payload, { expiresIn: '7d' });
+
+    this.logger.log(`Broker handoff exchanged for ${claims.brokerCode}`);
+
+    return {
+      token,
+      id: claims.sub,
+      email: claims.email,
+      username: claims.username,
+      role: 'broker',
+      type: 'broker',
+      brokerCode: claims.brokerCode,
+      customerId: claims.customerId,
+    };
+  }
+
   @Post('broker/setup')
   @ApiOperation({ summary: 'Web broker account setup' })
   async webBrokerSetup(@Body() body: any) {
