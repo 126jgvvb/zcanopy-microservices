@@ -1129,7 +1129,7 @@ private getEmptyBroker(): any {
             if (!updatedBroker) {
                 throw new NotFoundException(`Broker with id ${brokerId} not found after update`);
             }
-            const limits = this.getSubscriptionLimits(updatedBroker.subscriptionTier);
+            const _limits = this.getSubscriptionLimits(updatedBroker.subscriptionTier);
             const plainBroker = this.toPlainBroker(updatedBroker);
 
             return plainBroker;
@@ -4624,7 +4624,8 @@ private getEmptyBroker(): any {
 
     async setupBrokerAccount(dto: SetupBrokerAccountDto) {
         try {
-            let { brokerCode, password, deviceId, brokerBrandName } = dto;
+            const { brokerCode, password } = dto;
+            let { deviceId, brokerBrandName } = dto;
 
             if (deviceId && deviceId.includes(',')) {
                 const parts = deviceId.split(',');
@@ -4787,7 +4788,7 @@ private getEmptyBroker(): any {
 
             const { password: _, ...sanitized } = broker;
             const plainBroker = this.toPlainBroker(sanitized);
-            const emptyBroker=this.getEmptyBroker();
+            const _emptyBroker=this.getEmptyBroker();
             this.logger.log(`the returned object is: ${JSON.stringify(plainBroker)}`);
 
            // return { success: true, broker: plainBroker };

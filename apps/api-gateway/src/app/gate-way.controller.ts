@@ -5,7 +5,6 @@ import {
   Body,
   Get,
   Query,
-  NotFoundException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
@@ -25,7 +24,7 @@ export class GateWayController {
       return await this.proxyService.forwardToAuth('ValidateBrokerSession', {
         sessionToken: body.sessionID ?? body.sessionToken,
       });
-    } catch (error) {
+    } catch {
       return { success: false, valid: false, message: 'Session invalid' };
     }
   }
@@ -77,7 +76,7 @@ export class GateWayController {
       return await this.proxyService.forwardToAuth('ValidateBrokerSession', {
         sessionToken: body.sessionID ?? body.sessionToken,
       });
-    } catch (error) {
+    } catch {
       return { success: false, valid: false, message: 'Session invalid' };
     }
   }

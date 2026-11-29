@@ -1,9 +1,8 @@
-import { Controller, Logger, Post, Body, Get, UseGuards, Res, HttpCode, Req, BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { Controller, Logger, Post, Body, Get, UseGuards, Req, BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { JwtService } from '@nestjs/jwt';
 import { HttpService } from '@nestjs/axios';
 import { JwtAuthGuard } from './jwt-auth.guard';
-import { Response } from 'express';
 import { firstValueFrom } from 'rxjs';
 import { ProxyService } from './proxy.service';
 

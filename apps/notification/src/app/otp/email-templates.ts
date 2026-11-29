@@ -72,7 +72,6 @@ export function otpEmailHtml(payload: { otp: string; username?: string; ttlSecon
 }
 
 export function passwordResetEmailHtml(payload: { otp: string; username?: string; ttlSeconds?: number; email?: string }): string {
-  const title = payload.username ? `Hi ${payload.username},` : 'Hello,';
   const expiryText = payload.ttlSeconds ? `This code expires in ${Math.round(payload.ttlSeconds / 60)} minute(s).` : 'This code is time-limited.';
 
   const body = `
@@ -89,9 +88,7 @@ export function passwordResetEmailHtml(payload: { otp: string; username?: string
   return baseTemplate('Reset your ZCanopy password', body);
 }
 
-export function passwordChangedEmailHtml(payload: { username?: string; email?: string }): string {
-  const title = payload.username ? `Hi ${payload.username},` : 'Hello,';
-
+export function passwordChangedEmailHtml(_payload: { username?: string; email?: string }): string {
   const body = `
     <div class="title">Your password was changed</div>
     <div class="text">This is a confirmation that your ZCanopy account password was successfully changed.</div>
@@ -114,8 +111,6 @@ export function accountDeletedEmailHtml(payload: { username?: string; email?: st
 }
 
 export function adminAlertEmailHtml(payload: { subject?: string; message: string; recipientName?: string }): string {
-  const title = payload.recipientName ? `Hi ${payload.recipientName},` : 'Admin Alert';
-
   const body = `
     <div class="title">${payload.subject || 'Important notification'}</div>
     <div class="text">${payload.message}</div>

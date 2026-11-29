@@ -57,7 +57,7 @@ export class SessionMiddleware implements NestMiddleware {
             sessionId,
           };
         }
-      } catch {}
+      } catch { void 0; }
 
       if (!(req as any).session) {
         try {
@@ -73,7 +73,7 @@ export class SessionMiddleware implements NestMiddleware {
               sessionId,
             };
           }
-        } catch {}
+        } catch { void 0; }
       }
     }
 

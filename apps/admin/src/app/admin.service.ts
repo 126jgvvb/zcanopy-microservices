@@ -1633,7 +1633,7 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getActiveCustomerSessions(dto:{}): Promise<{ sessions: Array<{ sessionId: string; deviceId: string; createdAt: number; lastActivityAt: number; locationLat?: number; locationLng?: number; locationUpdatedAt?: number; ttlSecondsRemaining?: number }>; total: number }> {
+  async getActiveCustomerSessions(_dto: unknown): Promise<{ sessions: Array<{ sessionId: string; deviceId: string; createdAt: number; lastActivityAt: number; locationLat?: number; locationLng?: number; locationUpdatedAt?: number; ttlSecondsRemaining?: number }>; total: number }> {
     try {
       const result = await lastValueFrom(
         this.authClient.getService('AuthService').getActiveCustomerSessions({}),

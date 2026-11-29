@@ -61,7 +61,6 @@ const IOTEC_WALLET_ID = process.env.IOTEC_WALLET_ID;
 const MIN_WITHDRAWAL = 100;
 const PLATFORM_COMMISSION_WALLET_USER_ID = process.env.PLATFORM_COMMISSION_WALLET_USER_ID || 'platform-commission';
 
-@Injectable()
 /** Provider recorded on the escrow reversal transaction rows. */
 const REVERSAL_PROVIDER = 'iotec-mobile-money-reversal';
 /** Status of a reversal the payment provider rejected. */
@@ -69,6 +68,7 @@ const REVERSAL_FAILED_STATUS = 'REVERSAL_FAILED';
 /** A failed reversal whose retries an admin has stopped. */
 const REVERSAL_STOPPED_STATUS = 'REVERSAL_STOPPED';
 
+@Injectable()
 export class PaymentService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PaymentService.name);
   private subscriber!: Redis;
@@ -811,7 +811,7 @@ if (dto.reasonForPayment === 'booking' && (iotecStatus === 'Success' || iotecSta
 
     if (dto.walletType === 'platform_commission') {
 //      const netAmount = withdrawalAmount - WITHDRAWAL_FEE;
-const netAmount = withdrawalAmount; //deduction will be done at the iotec end  
+const _netAmount = withdrawalAmount; //deduction will be done at the iotec end
 iotecEndpoint = `${IOTEC_BASE_URL}/iotec/admin-mobile-money`;
 
       payload = {

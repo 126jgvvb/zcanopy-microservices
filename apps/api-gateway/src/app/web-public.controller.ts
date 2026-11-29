@@ -1,7 +1,6 @@
-import { Controller, Logger, Get, Query, Body, Post, Put, Delete, Param, UseGuards, Req } from '@nestjs/common';
+import { Controller, Logger, Get, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
-import { JwtAuthGuard } from './jwt-auth.guard';
 
 @ApiTags('web-public')
 @Controller('web/public')

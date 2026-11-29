@@ -478,7 +478,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       }
 
       let sessionId: string | undefined;
-      let deviceId: string | undefined;
+      let _deviceId: string | undefined;
       let validatedCustomerId: string | undefined;
 
       if (payload && payload.type === 'customer' && payload.sub) {
@@ -739,17 +739,14 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   async validateBrokerSession(sessionToken: string): Promise<ValidateBrokerSessionResponse> {
     try {
       let sessionId: string;
-      let brokerCode: string;
 
       const decoded = Buffer.from(sessionToken, 'base64').toString('utf-8');
       const parts = decoded.split(':');
 
       if (parts.length >= 2) {
         sessionId = parts[0];
-        brokerCode = parts[1];
       } else {
         sessionId = sessionToken;
-        brokerCode = '';
       }
 
       if (!sessionId) {
@@ -775,17 +772,14 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   async getBrokerSession(sessionToken: string): Promise<GetBrokerSessionResponse> {
     try {
       let sessionId: string;
-      let brokerCode: string;
 
       const decoded = Buffer.from(sessionToken, 'base64').toString('utf-8');
       const parts = decoded.split(':');
 
       if (parts.length >= 2) {
         sessionId = parts[0];
-        brokerCode = parts[1];
       } else {
         sessionId = sessionToken;
-        brokerCode = '';
       }
 
       if (!sessionId) {

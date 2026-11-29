@@ -18,7 +18,7 @@ import { OtpStoreService } from './otp/otp-store.service';
 import { redisOtpProvider } from './otp/redis-otp.provider';
 import { join, resolve } from 'path';
 
-const projectRoot = resolve(__dirname, '../..', '..', '..', '..');
+const _projectRoot = resolve(__dirname, '../..', '..', '..', '..');
 
 @Module({
   imports: [

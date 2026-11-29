@@ -1,5 +1,4 @@
 import {Entity,Column,PrimaryColumn} from 'typeorm';
-import { randomUUID } from 'crypto';
 
 export interface GeoSpatialField {
   lat: number;

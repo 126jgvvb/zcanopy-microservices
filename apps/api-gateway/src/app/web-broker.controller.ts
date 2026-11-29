@@ -141,7 +141,7 @@ export class WebBrokerController {
 
   @Get('bookings')
   @ApiOperation({ summary: 'List broker bookings for web dashboard' })
-  async getBookings(@Req() req: any, @Query() query: any) {
+  async getBookings(@Req() req: any, @Query() _query: any) {
     this.logger.log(`Web broker bookings request for ${this.getBrokerCode(req)}`);
     return this.proxyService.forwardToProperty('GetBrokerBookings', {
       brokerCode: this.getBrokerCode(req),
@@ -178,7 +178,7 @@ export class WebBrokerController {
 
   @Get('messages')
   @ApiOperation({ summary: 'Get broker messages for web dashboard' })
-  async getMessages(@Req() req: any, @Query() query: any) {
+  async getMessages(@Req() req: any, @Query() _query: any) {
     this.logger.log(`Web broker messages request for ${this.getBrokerCode(req)}`);
     const broker = await this.proxyService.forwardToBroker('GetBrokerByCode', { brokerCode: this.getBrokerCode(req) });
     return this.proxyService.forwardToBroker('GetBrokerMessages', {

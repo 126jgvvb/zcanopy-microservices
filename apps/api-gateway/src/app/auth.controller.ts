@@ -1,5 +1,5 @@
 import { Controller, Logger, Post, Body, UnauthorizedException, Get, Query } from '@nestjs/common';
-import { ApiTags, ApiOperation } from '@nestjs/swagger';
+import { ApiOperation } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
 import { JwtService } from '@nestjs/jwt';
 
@@ -170,7 +170,7 @@ export class UsersController {
       return await this.proxyService.forwardToAuth('RevokeCustomerSession', {
         sessionToken: body.userID,
       });
-    } catch (error) {
+    } catch {
       return { success: false, message: 'Session invalid' };
     }
   }

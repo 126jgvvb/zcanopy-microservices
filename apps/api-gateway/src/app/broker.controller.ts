@@ -1,5 +1,5 @@
 import { Controller, Logger, Get, Post, Put, Delete, Body, Param, Query, Req, UseGuards } from '@nestjs/common';
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -380,7 +380,7 @@ export class BrokerController {
   @Post('profile')
   @ApiOperation({ summary: 'Update the profile of the authenticated broker' })
   async updateProfile(@Req() req: any, @Body() body: any) {
-    const brokerCode = this.getBrokerCode(req);
+    const _brokerCode = this.getBrokerCode(req);
     const brokerData = await this.getBrokerRecord(req);
     return this.proxyService.forwardToBroker('SaveUserInfo', {
       userId: brokerData?.id,
