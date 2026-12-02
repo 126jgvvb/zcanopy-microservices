@@ -25,6 +25,124 @@ export class CustomerWebController {
     return req.user?.customerId;
   }
 
+  @Post('broker-upgrade/otp/send')
+  @ApiOperation({ summary: 'Send an upgrade verification code to the customer email and phone' })
+  async sendBrokerUpgradeOtp(@Req() req: any, @Body() body: any) {
+    const customerId = this.getCustomerId(req);
+    if (!customerId) {
+      throw new UnauthorizedException('Customer session required');
+    }
+
+    const email = body.email || req.user?.email;
+    const phoneNumber = body.phoneNumber || req.user?.phoneNumber;
+    if (!email || !phoneNumber) {
+      throw new BadRequestException('email and phoneNumber are required');
+    }
+
+    return this.proxyService.forwardToBroker('SendCustomerUpgradeOtp', {
+      customerId,
+      email,
+      phoneNumber,
+    });
+  }
+
+  @Post('broker-upgrade/otp/verify')
+  @ApiOperation({ summary: 'Verify the upgrade verification code' })
+  async verifyBrokerUpgradeOtp(@Req() req: any, @Body() body: any) {
+    const customerId = this.getCustomerId(req);
+    if (!customerId) {
+      throw new UnauthorizedException('Customer session required');
+    }
+
+    const email = body.email || req.user?.email;
+    const phoneNumber = body.phoneNumber || req.user?.phoneNumber;
+    const otp = body.otp;
+    if (!email || !phoneNumber || !otp) {
+      throw new BadRequestException('email, phoneNumber and otp are required');
+    }
+
+    return this.proxyService.forwardToBroker('VerifyCustomerUpgradeOtp', {
+      customerId,
+      email,
+      phoneNumber,
+      otp,
+    });
+  }
+
+  @Post('broker-session')
+  @ApiOperation({ summary: 'Refresh broker identity/tokens for an upgraded customer' })
+  async brokerSession(@Req() req: any, @Body() body: any) {
+    const customerId = this.getCustomerId(req);
+    if (!customerId) {
+      throw new UnauthorizedException('Customer session required');
+    }
+
+    const lookup: any = await this.proxyService.forwardToBroker('GetBrokerByCustomerId', { customerId });
+    if (!lookup?.success || !lookup?.broker) {
+      return { success: false, isBroker: false, message: lookup?.message || 'No broker account' };
+    }
+
+    const broker = lookup.broker;
+    const deviceId = body.deviceId || req.headers?.['x-device-id'];
+
+    let sessionToken = '';
+    let sessionId = '';
+    let expiresAt = '';
+    let ttlSeconds = 0;
+
+    if (deviceId) {
+      const session: any = await this.proxyService.forwardToAuth('IssueBrokerSession', {
+        brokerCode: broker.brokerCode,
+        deviceId,
+      });
+      sessionToken = session?.sessionToken || '';
+      sessionId = session?.sessionId || '';
+      expiresAt = session?.expiresAt || '';
+      ttlSeconds = session?.ttlSeconds || 0;
+    }
+
+    const tokenResult: any = await this.proxyService.forwardToAuth('IssueBrokerToken', {
+      id: broker.id,
+      email: broker.email,
+      username: broker.username,
+      brokerCode: broker.brokerCode,
+      customerId,
+    });
+
+    const brokerIdentity = {
+      sub: broker.id,
+      email: broker.email,
+      role: 'broker',
+      username: broker.username,
+      brokerCode: broker.brokerCode,
+      customerId,
+    };
+    const token = this.jwtService.sign(brokerIdentity, { expiresIn: '7d' });
+    const handoffToken = this.jwtService.sign(
+      { ...brokerIdentity, purpose: 'broker-handoff', jti: randomUUID() },
+      { expiresIn: '10m' },
+    );
+
+    return {
+      success: true,
+      isBroker: true,
+      broker,
+      brokerCode: broker.brokerCode,
+      customerId,
+      token,
+      handoffToken,
+      accessToken: tokenResult?.accessToken,
+      refreshToken: tokenResult?.refreshToken,
+      role: tokenResult?.role,
+      type: tokenResult?.type,
+      sessionToken,
+      sessionId,
+      deviceId,
+      expiresAt,
+      ttlSeconds,
+    };
+  }
+
   @Post('broker-upgrade')
   @ApiOperation({ summary: 'Upgrade the authenticated customer account to a broker account' })
   async brokerUpgrade(@Req() req: any, @Body() body: any) {
@@ -53,6 +171,7 @@ export class CustomerWebController {
       legalName: body.legalName,
       idNumber: body.idNumber,
       deviceId,
+      otp: body.otp,
     });
 
     if (!brokerResult?.success) {

@@ -1,7 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { BrokerService } from './broker.service';
 import { GrpcMethod } from '@nestjs/microservices';
-import { LoginBrokerDto, SetupBrokerAccountDto, VerifyBrokerOtpDto, VerifyOtpDto, GetBrokerByCodeDto, GetBrokerByIdDto, SearchBrokersDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, ResendOtpDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, CreateBrokerSessionDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, RequestOtpDto, RegisterBrokerDto, SendBrokerOtpDto, ValidateBrokerDto, UpgradeCustomerToBrokerDto } from './dtos/broker-dto';
+import { LoginBrokerDto, SetupBrokerAccountDto, VerifyBrokerOtpDto, VerifyOtpDto, GetBrokerByCodeDto, GetBrokerByIdDto, SearchBrokersDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, ResendOtpDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, CreateBrokerSessionDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, RequestOtpDto, RegisterBrokerDto, SendBrokerOtpDto, ValidateBrokerDto, UpgradeCustomerToBrokerDto, SendCustomerUpgradeOtpDto, VerifyCustomerUpgradeOtpDto, GetBrokerByCustomerIdDto } from './dtos/broker-dto';
 
 @Controller()
 export class BrokerController {
@@ -25,6 +25,24 @@ export class BrokerController {
   async upgradeCustomerToBroker(dto: UpgradeCustomerToBrokerDto) {
     this.logger.log(`UpgradeCustomerToBroker called for customer=${dto.customerId}`);
     return this.brokerService.upgradeCustomerToBroker(dto);
+  }
+
+  @GrpcMethod('BrokerService','SendCustomerUpgradeOtp')
+  async sendCustomerUpgradeOtp(dto: SendCustomerUpgradeOtpDto) {
+    this.logger.log(`SendCustomerUpgradeOtp called for customer=${dto.customerId}`);
+    return this.brokerService.sendCustomerUpgradeOtp(dto);
+  }
+
+  @GrpcMethod('BrokerService','VerifyCustomerUpgradeOtp')
+  async verifyCustomerUpgradeOtp(dto: VerifyCustomerUpgradeOtpDto) {
+    this.logger.log(`VerifyCustomerUpgradeOtp called for customer=${dto.customerId}`);
+    return this.brokerService.verifyCustomerUpgradeOtp(dto);
+  }
+
+  @GrpcMethod('BrokerService','GetBrokerByCustomerId')
+  async getBrokerByCustomerId(dto: GetBrokerByCustomerIdDto) {
+    this.logger.log(`GetBrokerByCustomerId called for customer=${dto.customerId}`);
+    return this.brokerService.getBrokerByCustomerId(dto);
   }
 
   @GrpcMethod('BrokerService','SendBrokerOtp')

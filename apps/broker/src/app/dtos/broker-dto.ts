@@ -144,6 +144,24 @@ export class UpgradeCustomerToBrokerDto {
   legalName?: string;
   idNumber?: string;
   deviceId?: string;
+  otp?: string;
+}
+
+export class SendCustomerUpgradeOtpDto {
+  customerId!: string;
+  email!: string;
+  phoneNumber!: string;
+}
+
+export class VerifyCustomerUpgradeOtpDto {
+  customerId!: string;
+  email!: string;
+  phoneNumber!: string;
+  otp!: string;
+}
+
+export class GetBrokerByCustomerIdDto {
+  customerId!: string;
 }
 
 export class SendBrokerOtpDto {
