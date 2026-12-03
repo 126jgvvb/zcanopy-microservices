@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, ForbiddenException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ForbiddenException, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { HttpService } from '@nestjs/axios';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -13,6 +13,10 @@ import { CustomerPropertyAccessEntity } from './entity/customer-property-access.
 import { CustomerFavoriteEntity } from './entity/customer-favorite.entity';
 import { CustomerCommentEntity } from './entity/customer-comment.entity';
 import { CustomerRatingEntity } from './entity/customer-rating.entity';
+import { ActivityService } from './activity/activity.service';
+import { MatchingService } from './matching/matching.service';
+import { toListing } from './matching/listing-adapter';
+import type { Preference } from './matching/domain/types';
 
 /**
  * Default escrow window (in days) for a booking. The customer can change it
@@ -128,6 +132,8 @@ export interface FindNearbyDto {
   hasVideoTour?: boolean;
   page?: number;
   limit?: number;
+  customerId?: string | null;
+  deviceId?: string | null;
 }
 
 @Injectable()
@@ -156,6 +162,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     @Inject('BROKER_CLIENT') private readonly brokerClient: ClientGrpc,
     @Inject('PAYMENT_CLIENT') private readonly paymentClient: ClientGrpc,
     private readonly httpService: HttpService,
+    @Optional() private readonly matching?: MatchingService,
+    @Optional() private readonly activityService?: ActivityService,
   ) {}
 
   async onModuleInit() {
@@ -1478,7 +1486,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private serializeProperty(p: PropertyEntity, geo: GeoSpatialField | null) {
+  serializeProperty(p: PropertyEntity, geo: GeoSpatialField | null) {
     return {
       id: p.id,
       title: p.title,
@@ -1508,6 +1516,122 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       brokerBrandName: p.brokerBrandName,
       bookingState: this.computeBookingState(p),
     };
+  }
+
+  private identityFromDto(dto: { deviceId?: string | null; customerId?: string | null; sessionToken?: string | null }): { deviceId: string | null; customerId: string | null } {
+    const deviceId = String(dto.deviceId || dto.sessionToken || '').trim() || null;
+    const customerId = String(dto.customerId || '').trim() || null;
+    return { deviceId, customerId };
+  }
+
+  private async recordViewSafely(dto: { propertyId: string; deviceId?: string | null; customerId?: string | null; source?: string | null }): Promise<void> {
+    if (!this.activityService) return;
+    try {
+      await this.activityService.recordView(dto);
+    } catch (err) {
+      this.logger.warn(`Failed to record property view: ${(err as Error).message}`);
+    }
+  }
+
+  private searchPreferenceFromDto(dto: any): Preference {
+    const normalizedKind = this.normalizeListingKind(dto.listingKind);
+    const locationText = String(dto.location || '').trim();
+    const hasPoint = dto.lat != null && dto.lng != null && (dto.lat !== 0 || dto.lng !== 0 || dto.hasLocationPoint === true);
+    const propertyTypes = dto.propertyType ? [String(dto.propertyType).trim()].filter(Boolean) : undefined;
+    const areas = [dto.subCounty, dto.location].map((v: unknown) => String(v || '').trim()).filter(Boolean);
+
+    return {
+      listingType: normalizedKind,
+      currency: 'UGX',
+      propertyTypes,
+      candidatePropertyTypes: propertyTypes,
+      budgetMin: Number(dto.minPrice) > 0 ? Number(dto.minPrice) : undefined,
+      budgetMax: Number(dto.maxPrice) > 0 ? Number(dto.maxPrice) : undefined,
+      candidateMinPrice: Number(dto.minPrice) > 0 ? Number(dto.minPrice) : undefined,
+      candidateMaxPrice: Number(dto.maxPrice) > 0 ? Number(dto.maxPrice) : undefined,
+      location: hasPoint
+        ? {
+            lat: Number(dto.lat),
+            lon: Number(dto.lng),
+            radiusKm: Number(dto.radiusKm || dto.radius) > 0 ? Number(dto.radiusKm || dto.radius) : undefined,
+            areas: areas.length ? areas : undefined,
+            district: dto.district || undefined,
+            city: dto.location || dto.district || undefined,
+          }
+        : areas.length || dto.district || dto.location
+          ? {
+              areas: areas.length ? areas : undefined,
+              district: dto.district || undefined,
+              city: dto.district || dto.location || undefined,
+              radiusKm: Number(dto.radiusKm || dto.radius) > 0 ? Number(dto.radiusKm || dto.radius) : undefined,
+            }
+          : undefined,
+      query: dto.query ? String(dto.query) : undefined,
+      candidateLocationText: locationText || undefined,
+      candidateBrokerBrandName: dto.brokerBrandName || undefined,
+      candidateBrokerCode: dto.brokerCode || undefined,
+      requireVideoTour: dto.hasVideoTour === true || dto.hasVideoTour === 'true' ? true : undefined,
+      excludeIds: Array.isArray(dto.excludeIds) ? dto.excludeIds.map(String) : undefined,
+      deviceId: dto.deviceId || null,
+      customerId: dto.customerId || null,
+    };
+  }
+
+  private async recommendedEntitiesForDto(
+    dto: any,
+    opts: { page?: number; limit?: number; extraPreference?: Partial<Preference> } = {},
+  ): Promise<{
+    results: Array<{ entity: PropertyEntity; listing: ReturnType<typeof toListing>; score: number; breakdown: Record<string, number>; reasons: Array<{ code: string; tone: string; text: string }> }>;
+    total: number;
+  } | null> {
+    const identity = this.identityFromDto(dto);
+    if (!this.matching || (!identity.deviceId && !identity.customerId && !(dto as any).personalize)) return null;
+    const limit = Math.max(1, Math.min(50, Number(opts.limit ?? dto.limit) || 10));
+    const page = Math.max(1, Number(opts.page ?? dto.page) || 1);
+    const pref = { ...this.searchPreferenceFromDto(dto), ...(opts.extraPreference ?? {}) };
+    const result = await this.matching.recommendEntities(pref, {
+      deviceId: identity.deviceId,
+      customerId: identity.customerId,
+      personalize: Boolean(identity.deviceId || identity.customerId),
+      limit,
+      offset: (page - 1) * limit,
+    });
+    return { results: result.results, total: result.page.passedHardFilters };
+  }
+
+  private async enrichPropertyRows(
+    properties: PropertyEntity[],
+    opts: { lat?: number; lng?: number; distanceFrom?: GeoSpatialField | null } = {},
+  ): Promise<Array<Record<string, unknown>>> {
+    const brokerCodes = [...new Set(properties.map((p) => p.brokersUniqueCode))].filter(Boolean);
+    const brokerPropertyCounts: Record<string, number> = {};
+    if (brokerCodes.length > 0) {
+      const counts = await this.propertyRepo
+        .createQueryBuilder('property')
+        .select('property.brokersUniqueCode', 'brokerCode')
+        .addSelect('COUNT(*)', 'count')
+        .where('property.brokersUniqueCode IN (:...codes)', { codes: brokerCodes })
+        .groupBy('property.brokersUniqueCode')
+        .getRawMany();
+      for (const row of counts) {
+        brokerPropertyCounts[row.brokerCode] = Number(row.count);
+      }
+    }
+
+    return properties.map((p) => {
+      const geo = p.postgis_spatial_field;
+      const distance =
+        opts.lat != null && opts.lng != null && geo
+          ? this.haversineDistance(Number(opts.lat), Number(opts.lng), geo.lat, geo.lng)
+          : opts.distanceFrom && geo
+            ? this.haversineDistance(opts.distanceFrom.lat, opts.distanceFrom.lng, geo.lat, geo.lng)
+            : null;
+      return {
+        ...this.serializeProperty(p, geo),
+        distanceKm: distance != null ? Math.round(distance * 100) / 100 : null,
+        totalBrokerProperties: brokerPropertyCounts[p.brokersUniqueCode] || 0,
+      };
+    });
   }
 
   // Deliberately unfiltered and unpaginated: this feeds the storefront's filter
@@ -1608,6 +1732,11 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       const limit = Number(dto.limit) || 10;
       const radiusKm = dto.radiusKm || 10;
       const earthRadius = 6371;
+      const ranked = await this.recommendedEntitiesForDto({ ...dto, radiusKm }, { page, limit });
+      if (ranked) {
+        const properties = await this.enrichPropertyRows(ranked.results.map((r) => r.entity), { lat: dto.lat, lng: dto.lng });
+        return { properties, total: ranked.total || properties.length };
+      }
 
       const query = this.propertyRepo
         .createQueryBuilder('property')
@@ -1695,10 +1824,47 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async searchProperties(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; subCounty?: string; district?: string; minPrice?: number; maxPrice?: number; page?: number; limit?: number; lat?: number; lng?: number; radiusKm?: number; brokerBrandName?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; updatedAt?: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; bookingState: BookingState | null; distanceKm?: number | null }>; total: number }> {
+  async searchProperties(dto: { customerId: string; deviceId?: string | null; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; subCounty?: string; district?: string; minPrice?: number; maxPrice?: number; page?: number; limit?: number; lat?: number; lng?: number; radiusKm?: number; brokerBrandName?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; updatedAt?: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; bookingState: BookingState | null; distanceKm?: number | null }>; total: number }> {
     try {
       const page = Number(dto.page) || 1;
       const limit = Number(dto.limit) || 12;
+      const ranked = await this.recommendedEntitiesForDto(dto, { page, limit });
+
+      if (ranked) {
+        const properties = await this.enrichPropertyRows(ranked.results.map((r) => r.entity), { lat: dto.lat, lng: dto.lng });
+        this.recordSearch({
+          customerId: dto.customerId,
+          deviceId: dto.deviceId,
+          query: dto.query,
+          location: dto.location,
+          radius: dto.radius,
+          propertyType: dto.propertyType,
+          listingKind: dto.listingKind,
+          hasVideoTour: dto.hasVideoTour,
+          subCounty: dto.subCounty,
+          district: dto.district,
+          minPrice: dto.minPrice,
+          maxPrice: dto.maxPrice,
+          filters: {
+            query: dto.query,
+            location: dto.location,
+            radius: dto.radius,
+            propertyType: dto.propertyType,
+            listingKind: dto.listingKind,
+            hasVideoTour: dto.hasVideoTour,
+            subCounty: dto.subCounty,
+            district: dto.district,
+            minPrice: dto.minPrice,
+            maxPrice: dto.maxPrice,
+            lat: dto.lat,
+            lng: dto.lng,
+            radiusKm: dto.radiusKm,
+          },
+          resultPropertyIds: properties.map((p) => String(p.id)),
+          resultCount: ranked.total,
+        }).catch((err) => this.logger.warn(`Failed to record search: ${(err as Error).message}`));
+        return { properties, total: ranked.total || properties.length };
+      }
 
       const qb = this.propertyRepo.createQueryBuilder('property')
         .where('property.isAvailable = :isAvailable', { isAvailable: true })
@@ -1819,6 +1985,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
 
       this.recordSearch({
         customerId: dto.customerId,
+        deviceId: dto.deviceId,
         query: dto.query,
         location: dto.location,
         radius: dto.radius,
@@ -1829,6 +1996,21 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         district: dto.district,
         minPrice: dto.minPrice,
         maxPrice: dto.maxPrice,
+        filters: {
+          query: dto.query,
+          location: dto.location,
+          radius: dto.radius,
+          propertyType: dto.propertyType,
+          listingKind: dto.listingKind,
+          hasVideoTour: dto.hasVideoTour,
+          subCounty: dto.subCounty,
+          district: dto.district,
+          minPrice: dto.minPrice,
+          maxPrice: dto.maxPrice,
+          lat: dto.lat,
+          lng: dto.lng,
+          radiusKm: dto.radiusKm,
+        },
         resultPropertyIds: properties.map(p => p.id),
         resultCount: total,
       }).catch((err) => {
@@ -1868,7 +2050,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-    async getCustomerProperties(dto: { customerId: string; page: number; limit: number; lat?: number; lng?: number; radiusKm?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; minPrice?: number; maxPrice?: number; location?: string; brokerCode?: string; brokerBrandName?: string; subCounty?: string; district?: string; fromDate?: string; toDate?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
+    async getCustomerProperties(dto: { customerId: string; deviceId?: string | null; page: number; limit: number; lat?: number; lng?: number; radiusKm?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; minPrice?: number; maxPrice?: number; location?: string; brokerCode?: string; brokerBrandName?: string; subCounty?: string; district?: string; fromDate?: string; toDate?: string }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; listingKind: string; bedrooms: number | null; bathrooms: number | null; measurement: string | null; areaSqm: number | null; hasVideoTour: boolean; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
 
   
     this.logger.log(`Getting customer properties for customer ${dto.customerId}`);
@@ -1881,6 +2063,51 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     try {
       const page = Number(dto.page) || 1;
       const limit = Number(dto.limit) || 10;
+      const ranked = dto.fromDate || dto.toDate
+        ? null
+        : await this.recommendedEntitiesForDto(dto, { page, limit });
+
+      if (ranked) {
+        const properties = await this.enrichPropertyRows(ranked.results.map((r) => r.entity), { lat: dto.lat, lng: dto.lng });
+        const hasFilter = [
+          dto.brokerCode, dto.brokerBrandName, dto.subCounty, dto.district,
+          dto.minPrice, dto.maxPrice, dto.lat, dto.lng, dto.radiusKm,
+          dto.propertyType, dto.listingKind, dto.hasVideoTour, dto.location,
+        ].some((v) => v !== undefined && v !== '');
+
+        if (hasFilter) {
+          await this.recordSearch({
+            customerId: dto.customerId,
+            deviceId: dto.deviceId,
+            query: dto.propertyType || '',
+            location: dto.location || '',
+            radius: dto.radiusKm,
+            propertyType: dto.propertyType || '',
+            listingKind: dto.listingKind,
+            hasVideoTour: dto.hasVideoTour,
+            filters: {
+              brokerCode: dto.brokerCode,
+              brokerBrandName: dto.brokerBrandName,
+              subCounty: dto.subCounty,
+              district: dto.district,
+              minPrice: dto.minPrice,
+              maxPrice: dto.maxPrice,
+              lat: dto.lat,
+              lng: dto.lng,
+              radiusKm: dto.radiusKm,
+              listingKind: dto.listingKind,
+              hasVideoTour: dto.hasVideoTour,
+            },
+            resultPropertyIds: properties.map((p) => String(p.id)),
+            resultCount: ranked.total,
+            minPrice: dto.minPrice,
+            maxPrice: dto.maxPrice,
+            subCounty: dto.subCounty,
+            district: dto.district,
+          });
+        }
+        return { properties, total: ranked.total || properties.length };
+      }
 
       let query = this.propertyRepo.createQueryBuilder('property')
         .where('property.isAvailable = :isAvailable', { isAvailable: true })
@@ -1982,6 +2209,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       if (hasFilter) {
         await this.recordSearch({
           customerId: dto.customerId,
+          deviceId: dto.deviceId,
           query: dto.propertyType || '',
           location: dto.location || '',
           radius: dto.radiusKm,
@@ -2345,7 +2573,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async getPropertyDetailsForCustomer(dto: { customerId: string; propertyId: string }): Promise<any> {
+  async getPropertyDetailsForCustomer(dto: { customerId: string; propertyId: string; deviceId?: string | null; source?: string | null }): Promise<any> {
     try {
       // No session validation needed - customerId comes from JWT
 
@@ -2368,6 +2596,13 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           timeout(5000),
         ),
       );
+
+      void this.recordViewSafely({
+        propertyId: dto.propertyId,
+        deviceId: dto.deviceId,
+        customerId: dto.customerId,
+        source: dto.source || 'customer_details',
+      });
 
       return {
         id: property.id,
@@ -2405,7 +2640,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async getPublicPropertyDetails(dto: { propertyId: string; brokerCode?: string }): Promise<any> {
+  async getPublicPropertyDetails(dto: { propertyId: string; brokerCode?: string; deviceId?: string | null; customerId?: string | null; source?: string | null }): Promise<any> {
     try {
       const property = await this.propertyRepo.findOne({ where: { id: dto.propertyId } });
       if (!property) {
@@ -2417,6 +2652,13 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           timeout(5000),
         ),
       );
+
+      void this.recordViewSafely({
+        propertyId: dto.propertyId,
+        deviceId: dto.deviceId,
+        customerId: dto.customerId,
+        source: dto.source || 'customer_details',
+      });
 
       return {
         id: property.id,
@@ -2454,7 +2696,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async getSimilarProperties(dto: { customerId: string; propertyId: string; limit?: number }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
+  async getSimilarProperties(dto: { customerId: string; deviceId?: string | null; propertyId: string; limit?: number; minScore?: number }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
     try {
       const property = await this.propertyRepo.findOne({ where: { id: dto.propertyId } });
       if (!property) {
@@ -2463,6 +2705,28 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
 
       const limit = Number(dto.limit) || 10;
       const geo = property.postgis_spatial_field;
+      const identity = this.identityFromDto(dto);
+      if (this.matching && (identity.deviceId || identity.customerId)) {
+        try {
+          const base = toListing(property);
+          const pref = this.matching.preferenceFromListing(base, identity.deviceId, identity.customerId);
+          const result = await this.matching.recommendEntities(pref, {
+            deviceId: identity.deviceId,
+            customerId: identity.customerId,
+            personalize: true,
+            limit,
+            offset: 0,
+            minScore: dto.minScore,
+          });
+          const properties = await this.enrichPropertyRows(result.results.map((r) => r.entity), { distanceFrom: geo });
+          if (properties.length > 0 || result.results.length > 0) {
+            return { properties, total: result.page.passedHardFilters || properties.length };
+          }
+        } catch (err) {
+          this.logger.warn(`Similar property matching failed, falling back to legacy query: ${(err as Error).message}`);
+        }
+      }
+
       const priceRange = property.price * 0.3;
 
       let query = this.propertyRepo.createQueryBuilder('property')
@@ -2812,6 +3076,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
       if (hasFilter) {
         await this.recordSearch({
           customerId: dto.customerId,
+          deviceId: dto.deviceId,
           query: dto.propertyType || '',
           location: dto.location || '',
           radius: dto.radiusKm,
@@ -2901,8 +3166,16 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async getFeaturedProperties(limit = 6): Promise<{ properties: any[]; total: number }> {
+  async getFeaturedProperties(input: number | { limit?: number; deviceId?: string; customerId?: string; listingKind?: string; hasVideoTour?: boolean; personalize?: boolean }): Promise<{ properties: any[]; total: number }> {
     try {
+      const dto = typeof input === 'number' ? { limit: input } : input;
+      const limit = Number(dto.limit) || 6;
+      const ranked = await this.recommendedEntitiesForDto(dto, { limit });
+      if (ranked) {
+        const properties = await this.enrichPropertyRows(ranked.results.map((r) => r.entity));
+        return { properties, total: ranked.total || properties.length };
+      }
+
       const properties = await this.propertyRepo.find({
         where: { showOnLandingPage: true },
         order: { createdAt: 'DESC' },
@@ -2938,21 +3211,42 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async recordSearch(dto: { customerId: string; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; filters?: any; resultPropertyIds?: string[]; resultCount?: number; minPrice?: number; maxPrice?: number; subCounty?: string; district?: string }): Promise<{ success: boolean }> {
+  async recordSearch(dto: { customerId: string; deviceId?: string | null; query?: string; location?: string; radius?: number; propertyType?: string; listingKind?: string; hasVideoTour?: boolean; filters?: any; filtersJson?: string; resultPropertyIds?: string[]; resultPropertyIdsJson?: string; resultCount?: number; minPrice?: number; maxPrice?: number; subCounty?: string; district?: string }): Promise<{ success: boolean }> {
     try {
+      let filters = dto.filters;
+      if ((filters === undefined || filters === null) && dto.filtersJson) {
+        try {
+          filters = JSON.parse(dto.filtersJson);
+        } catch {
+          filters = {};
+        }
+      }
+      let resultPropertyIds = dto.resultPropertyIds;
+      if ((!resultPropertyIds || resultPropertyIds.length === 0) && dto.resultPropertyIdsJson) {
+        try {
+          const parsed = JSON.parse(dto.resultPropertyIdsJson);
+          resultPropertyIds = Array.isArray(parsed) ? parsed.map(String) : undefined;
+        } catch {
+          resultPropertyIds = undefined;
+        }
+      }
+      const filtersPayload = filters && typeof filters === 'object' ? filters : {};
       const now = new Date();
       const oneMinuteAgo = new Date(now.getTime() - 60 * 1000);
+      const identityWhere = dto.deviceId
+        ? { deviceId: dto.deviceId }
+        : { customerId: dto.customerId || '' };
 
       const recentSearch = await this.searchRepo.findOne({
         where: {
-          customerId: dto.customerId,
+          ...identityWhere,
           createdAt: Between(oneMinuteAgo, now),
         },
         order: { createdAt: 'DESC' },
       });
 
       if (recentSearch) {
-        const currentFilters = dto.filters || {};
+        const currentFilters = filtersPayload;
         let recentFilters: Record<string, any> = {};
         try {
           recentFilters = recentSearch.filtersJson ? JSON.parse(recentSearch.filtersJson) : {};
@@ -2971,26 +3265,32 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           recentSearch.location = dto.location || '';
           recentSearch.radius = Number(dto.radius) || 0;
           recentSearch.propertyType = dto.propertyType || '';
-          recentSearch.filtersJson = dto.filters ? JSON.stringify(dto.filters) : '';
-          recentSearch.resultPropertyIdsJson = dto.resultPropertyIds ? JSON.stringify(dto.resultPropertyIds) : '';
+          recentSearch.filtersJson = filtersPayload ? JSON.stringify(filtersPayload) : '';
+          recentSearch.resultPropertyIdsJson = resultPropertyIds ? JSON.stringify(resultPropertyIds) : '';
           recentSearch.resultCount = Number(dto.resultCount) || 0;
           recentSearch.minPrice = Number(dto.minPrice) || 0;
           recentSearch.maxPrice = Number(dto.maxPrice) || 0;
           recentSearch.subCounty = dto.subCounty || '';
           recentSearch.district = dto.district || '';
+          recentSearch.deviceId = dto.deviceId || recentSearch.deviceId || null;
+          recentSearch.listingKind = dto.listingKind || recentSearch.listingKind || 'rent';
+          recentSearch.hasVideoTour = Boolean(dto.hasVideoTour ?? recentSearch.hasVideoTour);
           await this.searchRepo.save(recentSearch);
           return { success: true };
         }
       }
 
       const search = this.searchRepo.create({
-        customerId: dto.customerId,
+        customerId: dto.customerId || '',
+        deviceId: dto.deviceId || null,
         query: dto.query || '',
         location: dto.location || '',
         radius: Number(dto.radius) || 0,
         propertyType: dto.propertyType || '',
-        filtersJson: dto.filters ? JSON.stringify(dto.filters) : '',
-        resultPropertyIdsJson: dto.resultPropertyIds ? JSON.stringify(dto.resultPropertyIds) : '',
+        listingKind: dto.listingKind || 'rent',
+        hasVideoTour: Boolean(dto.hasVideoTour),
+        filtersJson: filtersPayload ? JSON.stringify(filtersPayload) : '',
+        resultPropertyIdsJson: resultPropertyIds ? JSON.stringify(resultPropertyIds) : '',
         resultCount: Number(dto.resultCount) || 0,
         minPrice: Number(dto.minPrice) || 0,
         maxPrice: Number(dto.maxPrice) || 0,
@@ -3026,6 +3326,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           location: s.location,
           radius: s.radius,
           propertyType: s.propertyType,
+          deviceId: s.deviceId || '',
+          listingKind: s.listingKind || 'rent',
+          hasVideoTour: Boolean(s.hasVideoTour),
           // filters excluded from list response to avoid protobuf buffer overflow
           filters: null,
           resultCount: s.resultCount,
@@ -3053,6 +3356,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
         location: search.location,
         radius: search.radius,
         propertyType: search.propertyType,
+        deviceId: search.deviceId || '',
+        listingKind: search.listingKind || 'rent',
+        hasVideoTour: Boolean(search.hasVideoTour),
         filters: search.filtersJson ? JSON.parse(search.filtersJson) : null,
         resultCount: search.resultCount,
         resultPropertyIds: search.resultPropertyIdsJson ? JSON.parse(search.resultPropertyIdsJson) : [],
@@ -3380,11 +3686,17 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async updateCustomerSearchCustomerId(_dto: { customerId: string }): Promise<{ success: boolean; updated: number }> {
+  async updateCustomerSearchCustomerId(dto: { customerId: string; deviceId?: string; sessionToken?: string }): Promise<{ success: boolean; updated: number }> {
     try {
-      // This method is for linking anonymous sessions to a customer after login
-      // Since we now use customerId directly, this might not be needed
-      return { success: true, updated: 0 };
+      const deviceId = dto.deviceId || dto.sessionToken || '';
+      if (!deviceId || !dto.customerId) {
+        return { success: true, updated: 0 };
+      }
+      const result = await this.activityService.linkDeviceToCustomer(deviceId, dto.customerId);
+      return {
+        success: true,
+        updated: result.updatedSearches + result.updatedViews,
+      };
     } catch (err) {
       this.logger.error(`Failed to update customer search customerId:`, err);
       throw err;
@@ -3409,6 +3721,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           location: s.location,
           radius: s.radius,
           propertyType: s.propertyType,
+          deviceId: s.deviceId || '',
+          listingKind: s.listingKind || 'rent',
+          hasVideoTour: Boolean(s.hasVideoTour),
           // filters excluded from list response to avoid protobuf buffer overflow
           filters: null,
           resultCount: s.resultCount,
@@ -3449,6 +3764,9 @@ return {
           location: s.location,
           radius: s.radius,
           propertyType: s.propertyType,
+          deviceId: s.deviceId || '',
+          listingKind: s.listingKind || 'rent',
+          hasVideoTour: Boolean(s.hasVideoTour),
           // filters excluded from list response to avoid protobuf buffer overflow
           filters: null,
           resultCount: s.resultCount,
