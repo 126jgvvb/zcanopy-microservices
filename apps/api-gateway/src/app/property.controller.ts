@@ -18,12 +18,14 @@ export class PropertyController {
    * Map them so the values actually reach the backend.
    */
   private mapCreatePropertyBody(body: any) {
-    const { lat, lng, ...rest } = body ?? {};
+    const payload = body ?? {};
+    const lat = payload.lat ?? payload.coordinates?.lat;
+    const lng = payload.lng ?? payload.coordinates?.lng;
     const coordinates =
       lat != null && lng != null
         ? { lat: Number(lat), lng: Number(lng) }
         : undefined;
-    return { ...rest, coordinates };
+    return { ...payload, lat: coordinates?.lat, lng: coordinates?.lng, coordinates };
   }
 
   @Get()

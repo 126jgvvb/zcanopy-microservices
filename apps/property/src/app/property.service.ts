@@ -284,28 +284,44 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
 
   async createProperty(dto: CreatePropertyDto): Promise<PropertyEntity> {
     try {
+      const rawLat = dto.coordinates?.lat ?? dto.lat;
+      const rawLng = dto.coordinates?.lng ?? dto.lng;
       if (
         !dto.location ||
-        !dto.videoUrl ||
+        !Array.isArray(dto.videoUrl) ||
         dto.videoUrl.length === 0 ||
-        dto.lat == null ||
-        dto.lng == null
+        rawLat == null ||
+        rawLng == null
       ) {
         throw new BadRequestException(
           'location, lat, lng and videoUrl are required to create a property',
         );
       }
 
-      dto.coordinates={lat:dto.lat,lng:dto.lng};
+      const lat = Number(rawLat);
+      const lng = Number(rawLng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        throw new BadRequestException('Valid lat and lng are required to create a property');
+      }
+      dto.lat = lat;
+      dto.lng = lng;
+      dto.coordinates = { lat, lng };
 
-      if(dto.price==0 || dto.price==undefined){
+      const price = Number(dto.price);
+      if (!Number.isFinite(price) || price <= 0) {
         this.logger.log('Recieved 0 for price..aborting');
         throw new BadRequestException(
           'Invalid price identified',
         );
       }
 
-      if (dto.maxProperties != null) {
+      const brokerBookingFee =
+        dto.brokerBookingFee == null ? 0 : Number(dto.brokerBookingFee);
+      if (!Number.isFinite(brokerBookingFee) || brokerBookingFee < 0) {
+        throw new BadRequestException('Invalid broker booking fee identified');
+      }
+
+      if (dto.maxProperties != null && dto.maxProperties > 0) {
         const existingCount = await this.propertyRepo.count({
           where: { brokersUniqueCode: dto.brokersUniqueCode },
         });
@@ -360,8 +376,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         isAvailable: true,
         createdAt: new Date(),
         postgis_spatial_field: geoField,
-        price: dto.price ?? 0,
-        brokerBookingFee: dto.brokerBookingFee ?? 0,
+        price,
+        brokerBookingFee,
         brokerBrandName: '',
       });
 
@@ -1117,7 +1133,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (query.hasVideoTour === true) {
-        qb.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
+        qb.andWhere(`property.videoUrl IS NOT NULL AND CASE WHEN jsonb_typeof((property.videoUrl)::jsonb) = 'array' THEN jsonb_array_length((property.videoUrl)::jsonb) ELSE 0 END > 0`);
       }
 
       if (query.fromDate) {
@@ -1217,17 +1233,35 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         updateData.videoUrl = dto.videoUrl;
         updateData.videoCount = dto.videoUrl.length;
       }
-      if (dto.lat != null || dto.lng != null) {
+      const rawLat = dto.coordinates?.lat ?? dto.lat;
+      const rawLng = dto.coordinates?.lng ?? dto.lng;
+      if (rawLat != null || rawLng != null) {
+        const lat = Number(rawLat);
+        const lng = Number(rawLng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+          throw new BadRequestException('Valid lat and lng are required to update coordinates');
+        }
         // Same convention as createProperty: 0,0 means "no coordinates".
-        const hasCoordinates =
-          dto.lat != null && dto.lng != null && dto.lat !== 0 && dto.lng !== 0;
+        const hasCoordinates = lat !== 0 && lng !== 0;
         const geoField: GeoSpatialField | null = hasCoordinates
-          ? { lat: dto.lat, lng: dto.lng }
+          ? { lat, lng }
           : null;
         updateData.postgis_spatial_field = geoField;
       }
-      if (dto.price != null) updateData.price = dto.price;
-      if (dto.brokerBookingFee != null) updateData.brokerBookingFee = dto.brokerBookingFee;
+      if (dto.price != null) {
+        const price = Number(dto.price);
+        if (!Number.isFinite(price) || price < 0) {
+          throw new BadRequestException('Invalid price identified');
+        }
+        updateData.price = price;
+      }
+      if (dto.brokerBookingFee != null) {
+        const brokerBookingFee = Number(dto.brokerBookingFee);
+        if (!Number.isFinite(brokerBookingFee) || brokerBookingFee < 0) {
+          throw new BadRequestException('Invalid broker booking fee identified');
+        }
+        updateData.brokerBookingFee = brokerBookingFee;
+      }
 
       // Re-listing a booked property. Booking history is preserved: active
       // viewers are marked 'released' instead of deleted, so past bookings
@@ -1594,7 +1628,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (dto.hasVideoTour === true) {
-        query.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
+        query.andWhere(`property.videoUrl IS NOT NULL AND CASE WHEN jsonb_typeof((property.videoUrl)::jsonb) = 'array' THEN jsonb_array_length((property.videoUrl)::jsonb) ELSE 0 END > 0`);
       }
 
       query.andWhere(
@@ -1698,7 +1732,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (dto.hasVideoTour === true) {
-        qb.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
+        qb.andWhere(`property.videoUrl IS NOT NULL AND CASE WHEN jsonb_typeof((property.videoUrl)::jsonb) = 'array' THEN jsonb_array_length((property.videoUrl)::jsonb) ELSE 0 END > 0`);
       }
 
       if (dto.subCounty) {
@@ -1865,7 +1899,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (dto.hasVideoTour === true) {
-        query = query.andWhere(`property.videoUrl IS NOT NULL AND jsonb_array_length(property.videoUrl) > 0`);
+        query = query.andWhere(`property.videoUrl IS NOT NULL AND CASE WHEN jsonb_typeof((property.videoUrl)::jsonb) = 'array' THEN jsonb_array_length((property.videoUrl)::jsonb) ELSE 0 END > 0`);
       }
 
       if (dto.location) {
