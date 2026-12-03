@@ -8,7 +8,7 @@ function num(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function normalizeRecommendationBody(body: any) {
+export function normalizeRecommendationBody(body: any) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
 
   const locationRaw = body.location;

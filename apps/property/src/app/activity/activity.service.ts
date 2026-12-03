@@ -212,6 +212,117 @@ export class ActivityService {
     return qb.getMany();
   }
 
+  async getRecentViewsPaged(dto: {
+    deviceId?: string | null;
+    customerId?: string | null;
+    propertyId?: string | null;
+    source?: string | null;
+    page?: number;
+    limit?: number;
+  }): Promise<{ views: PropertyViewEntity[]; total: number; page: number; limit: number }> {
+    const page = Math.max(1, Number(dto.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(dto.limit) || 20));
+    const deviceId = normalizeId(dto.deviceId);
+    const customerId = normalizeId(dto.customerId);
+    const propertyId = normalizeId(dto.propertyId);
+    const source = normalizeId(dto.source);
+
+    const qb = this.viewRepo
+      .createQueryBuilder('view')
+      .orderBy('view.createdAt', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit);
+
+    if (customerId && deviceId) {
+      qb.where('(view.customerId = :customerId OR view.deviceId = :deviceId)', { customerId, deviceId });
+    } else if (customerId) {
+      qb.where('view.customerId = :customerId', { customerId });
+    } else if (deviceId) {
+      qb.where('view.deviceId = :deviceId', { deviceId });
+    }
+
+    if (propertyId) {
+      qb.andWhere('view.propertyId = :propertyId', { propertyId });
+    }
+    if (source) {
+      qb.andWhere('LOWER(view.source) = :source', { source: source.toLowerCase() });
+    }
+
+    const [views, total] = await qb.getManyAndCount();
+    return { views, total, page, limit };
+  }
+
+  async listDeviceProfiles(dto: {
+    deviceId?: string | null;
+    customerId?: string | null;
+    templateKey?: string | null;
+    linkedOnly?: boolean;
+    page?: number;
+    limit?: number;
+  }): Promise<{
+    profiles: Array<{
+      deviceId: string;
+      customerId: string;
+      templateKey: string;
+      firstSeenAt: Date;
+      lastSeenAt: Date;
+      linkedAt: Date | null;
+      viewCount: number;
+      searchCount: number;
+    }>;
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const page = Math.max(1, Number(dto.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(dto.limit) || 20));
+    const deviceId = normalizeId(dto.deviceId);
+    const customerId = normalizeId(dto.customerId);
+    const templateKey = normalizeId(dto.templateKey);
+    const linkedOnly = Boolean(dto.linkedOnly);
+
+    const qb = this.deviceRepo
+      .createQueryBuilder('device')
+      .orderBy('device.lastSeenAt', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit);
+
+    if (deviceId) {
+      qb.where('device.deviceId = :deviceId', { deviceId });
+    }
+    if (customerId) {
+      qb.andWhere('device.customerId = :customerId', { customerId });
+    }
+    if (templateKey) {
+      qb.andWhere('LOWER(device.templateKey) = :templateKey', { templateKey: templateKey.toLowerCase() });
+    }
+    if (linkedOnly) {
+      qb.andWhere('device.customerId IS NOT NULL');
+    }
+
+    const [devices, total] = await qb.getManyAndCount();
+    const profiles = await Promise.all(
+      devices.map(async (device) => {
+        const [viewCount, searchCount] = await Promise.all([
+          this.viewRepo.count({ where: { deviceId: device.deviceId } }),
+          this.searchRepo.count({ where: { deviceId: device.deviceId } }),
+        ]);
+        return {
+          deviceId: device.deviceId,
+          customerId: device.customerId || '',
+          templateKey: device.templateKey || '',
+          firstSeenAt: device.firstSeenAt,
+          lastSeenAt: device.lastSeenAt,
+          linkedAt: device.linkedAt,
+          viewCount,
+          searchCount,
+        };
+      }),
+    );
+
+    return { profiles, total, page, limit };
+  }
+
   async getTemplate(deviceId: string | null, customerId: string | null): Promise<RecommendationProfileEntity | DeviceIdentityEntity | null> {
     const cleanCustomer = normalizeId(customerId);
     const cleanDevice = normalizeId(deviceId);

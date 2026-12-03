@@ -293,6 +293,78 @@ export class MatchingController {
     };
   }
 
+  @GrpcMethod('PropertyService', 'GetRecentPropertyViews')
+  async recentViews(req: {
+    page?: number;
+    limit?: number;
+    deviceId?: string;
+    customerId?: string;
+    propertyId?: string;
+    source?: string;
+  }) {
+    const result = await this.activity.getRecentViewsPaged({
+      page: req.page,
+      limit: req.limit,
+      deviceId: req.deviceId,
+      customerId: req.customerId,
+      propertyId: req.propertyId,
+      source: req.source,
+    });
+    return {
+      views: result.views.map((view) => ({
+        id: view.id,
+        propertyId: view.propertyId,
+        title: view.title,
+        propertyType: view.propertyType,
+        listingKind: view.listingKind,
+        location: view.location,
+        subCounty: view.subCounty || '',
+        district: view.district || '',
+        lat: view.lat ?? 0,
+        lng: view.lng ?? 0,
+        bedrooms: view.bedrooms ?? 0,
+        bathrooms: view.bathrooms ?? 0,
+        measurement: view.measurement || '',
+        areaSqm: view.areaSqm ?? 0,
+        price: view.price ?? 0,
+        createdAt: view.createdAt.toISOString(),
+        customerId: view.customerId || '',
+        deviceId: view.deviceId || '',
+        source: view.source || '',
+      })),
+      total: result.total,
+      page: result.page,
+      limit: result.limit,
+    };
+  }
+
+  @GrpcMethod('PropertyService', 'ListRecommendationProfiles')
+  async listProfiles(req: {
+    page?: number;
+    limit?: number;
+    deviceId?: string;
+    customerId?: string;
+    templateKey?: string;
+    linkedOnly?: boolean;
+  }) {
+    const result = await this.activity.listDeviceProfiles(req);
+    return {
+      profiles: result.profiles.map((profile) => ({
+        deviceId: profile.deviceId,
+        customerId: profile.customerId || '',
+        templateKey: profile.templateKey || '',
+        firstSeenAt: profile.firstSeenAt.toISOString(),
+        lastSeenAt: profile.lastSeenAt.toISOString(),
+        linkedAt: profile.linkedAt ? profile.linkedAt.toISOString() : '',
+        viewCount: profile.viewCount,
+        searchCount: profile.searchCount,
+      })),
+      total: result.total,
+      page: result.page,
+      limit: result.limit,
+    };
+  }
+
   private profileTemplateKey(profile: unknown): string {
     if (!profile) return '';
     const anyProfile = profile as { templateKey?: string };

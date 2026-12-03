@@ -3380,8 +3380,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
   }
 
   async getAllCustomerSearches(dto: {
-    page: number; limit: number; customerId?: string; query?: string;
+    page: number; limit: number; customerId?: string; deviceId?: string; query?: string;
     propertyType?: string; location?: string; brokerCode?: string; brokerBrandName?: string;
+    listingKind?: string; hasVideoTour?: boolean;
     subCounty?: string; district?: string; minPrice?: number; maxPrice?: number;
     fromDate?: string; toDate?: string; lat?: number; lng?: number; radiusKm?: number;
   }): Promise<{ searches: any[]; total: number }> {
@@ -3392,6 +3393,15 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
 
       if (dto.customerId) {
         where.customerId = dto.customerId;
+      }
+      if (dto.deviceId) {
+        where.deviceId = dto.deviceId;
+      }
+      if (dto.listingKind) {
+        where.listingKind = ILike(`%${dto.listingKind}%`);
+      }
+      if (dto.hasVideoTour) {
+        where.hasVideoTour = true;
       }
       if (dto.query) {
         where.query = ILike(`%${dto.query}%`);
@@ -3439,6 +3449,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           location: s.location,
           radius: s.radius,
           propertyType: s.propertyType,
+          deviceId: s.deviceId || '',
+          listingKind: s.listingKind || 'rent',
+          hasVideoTour: Boolean(s.hasVideoTour),
           filters: s.filtersJson || '',
           resultCount: s.resultCount,
           resultPropertyIds: s.resultPropertyIdsJson ? JSON.parse(s.resultPropertyIdsJson) : [],

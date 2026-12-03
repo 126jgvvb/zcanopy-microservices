@@ -65,6 +65,8 @@ service PropertyService {
   rpc DeleteRecommendationTemplate (DeleteRecommendationTemplateRequest) returns (RecommendationActionResponse);
   rpc SetRecommendationTemplate (SetRecommendationTemplateRequest) returns (RecommendationActionResponse);
   rpc GetRecommendationProfile (GetRecommendationProfileRequest) returns (RecommendationProfileResponse);
+  rpc GetRecentPropertyViews (GetRecentPropertyViewsRequest) returns (GetRecentPropertyViewsResponse);
+  rpc ListRecommendationProfiles (ListRecommendationProfilesRequest) returns (RecommendationProfilesResponse);
 }
 
 
@@ -766,6 +768,9 @@ message GetAllCustomerSearchesRequest {
   double lat = 15;
   double lng = 16;
   double radiusKm = 17;
+  string deviceId = 18;
+  string listingKind = 19;
+  bool hasVideoTour = 20;
 }
 
 message GetAllCustomerSearchesResponse {
@@ -1037,6 +1042,9 @@ message ActivityView {
   double areaSqm = 14;
   int32 price = 15;
   string createdAt = 16;
+  string customerId = 17;
+  string deviceId = 18;
+  string source = 19;
 }
 
 message ActivitySearch {
@@ -1235,4 +1243,47 @@ message RecommendationProfileResponse {
   RecommendationWeights effectiveWeights = 6;
   int32 minScore = 7;
   int32 historyLimit = 8;
+}
+
+message GetRecentPropertyViewsRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string deviceId = 3;
+  string customerId = 4;
+  string propertyId = 5;
+  string source = 6;
+}
+
+message GetRecentPropertyViewsResponse {
+  repeated ActivityView views = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message ListRecommendationProfilesRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string deviceId = 3;
+  string customerId = 4;
+  string templateKey = 5;
+  bool linkedOnly = 6;
+}
+
+message RecommendationDeviceProfile {
+  string deviceId = 1;
+  string customerId = 2;
+  string templateKey = 3;
+  string firstSeenAt = 4;
+  string lastSeenAt = 5;
+  string linkedAt = 6;
+  int32 viewCount = 7;
+  int32 searchCount = 8;
+}
+
+message RecommendationProfilesResponse {
+  repeated RecommendationDeviceProfile profiles = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
 }

@@ -1,7 +1,8 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
+import { normalizeRecommendationBody } from './recommendation.controller';
 
 @Controller('admin/recommendations')
 @ApiTags('admin-recommendations')
@@ -42,5 +43,40 @@ export class AdminRecommendationController {
   @ApiOperation({ summary: 'Delete a recommendation template' })
   async deleteTemplate(@Param('key') key: string) {
     return this.proxyService.forwardToProperty('DeleteRecommendationTemplate', { key });
+  }
+
+  @Get('views')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'List recent property view history' })
+  async views(@Query() query: any) {
+    return this.proxyService.forwardToProperty('GetRecentPropertyViews', {
+      page: Number(query.page) || 1,
+      limit: Number(query.limit) || 20,
+      deviceId: query.deviceId || '',
+      customerId: query.customerId || '',
+      propertyId: query.propertyId || '',
+      source: query.source || '',
+    });
+  }
+
+  @Get('device-profiles')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'List device recommendation profiles' })
+  async deviceProfiles(@Query() query: any) {
+    return this.proxyService.forwardToProperty('ListRecommendationProfiles', {
+      page: Number(query.page) || 1,
+      limit: Number(query.limit) || 20,
+      deviceId: query.deviceId || '',
+      customerId: query.customerId || '',
+      templateKey: query.templateKey || '',
+      linkedOnly: query.linkedOnly === true || query.linkedOnly === 'true',
+    });
+  }
+
+  @Post('simulate')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Simulate recommendation returns for a device/customer/profile' })
+  async simulate(@Body() body: any) {
+    return this.proxyService.forwardToProperty('GetRecommendations', normalizeRecommendationBody(body));
   }
 }
