@@ -104,13 +104,20 @@ function normalizeCurrency(value: string | undefined): string {
   return clean;
 }
 
+function normalizeListingType(value: unknown): 'rent' | 'sale' | undefined {
+  const raw = optionalString(value, 'listingType');
+  if (!raw) return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (clean === 'rent' || clean === 'rental' || clean === 'let') return 'rent';
+  if (clean === 'sale' || clean === 'selling' || clean === 'buy' || clean === 'for sale') return 'sale';
+  throw new BadRequestException('listingType must be rent or sale');
+}
+
 export function parseRecommendationRequest(body: unknown): RecommendationQueryInput {
   if (!isRecord(body)) throw new BadRequestException('Request body must be an object');
-  const listingType = optionalString(body.listingType ?? body.listingKind, 'listingType', true);
-  if (listingType !== 'rent' && listingType !== 'sale') {
-    throw new BadRequestException('listingType must be rent or sale');
-  }
-  const currency = normalizeCurrency(optionalString(body.currency, 'currency', true));
+  const requestedListingType = normalizeListingType(body.listingType ?? body.listingKind);
+  const listingType: 'rent' | 'sale' = requestedListingType ?? 'rent';
+  const currency = normalizeCurrency(optionalString(body.currency, 'currency') ?? 'UGX');
   const budgetMin = optionalNumber(body.budgetMin ?? body.minPrice, 'budgetMin', { min: 0 });
   const budgetMax = optionalNumber(body.budgetMax ?? body.maxPrice, 'budgetMax', { min: 0 });
   if (budgetMin != null && budgetMax != null && budgetMin > budgetMax) {
@@ -134,6 +141,7 @@ export function parseRecommendationRequest(body: unknown): RecommendationQueryIn
 
   const pref: Preference = {
     listingType,
+    requestedListingType: requestedListingType != null,
     currency,
     propertyTypes,
     budgetMin,

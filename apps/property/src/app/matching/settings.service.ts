@@ -38,7 +38,12 @@ export class RecommendationSettingsService {
   ) {}
 
   async getSettings(): Promise<AlgorithmSettings> {
-    const row = await this.settingsRepo.findOne({ where: { key: GLOBAL_SETTINGS_KEY } });
+    let row: RecommendationSettingEntity | null = null;
+    try {
+      row = await this.settingsRepo.findOne({ where: { key: GLOBAL_SETTINGS_KEY } });
+    } catch {
+      row = null;
+    }
     let parsed: Record<string, unknown> = {};
     if (row?.valueJson) {
       try {
@@ -55,7 +60,7 @@ export class RecommendationSettingsService {
     };
   }
 
-  async updateSettings(input: Partial<AlgorithmSettings>): Promise<AlgorithmSettings> {
+  async updateSettings(input: Partial<Omit<AlgorithmSettings, 'weights'>> & { weights?: unknown }): Promise<AlgorithmSettings> {
     const current = await this.getSettings();
     const next: AlgorithmSettings = {
       weights: input.weights ? cleanWeights(input.weights) : current.weights,
@@ -77,10 +82,103 @@ export class RecommendationSettingsService {
 
   async listTemplates(activeOnly: boolean): Promise<RecommendationTemplateEntity[]> {
     const where = activeOnly ? { active: true } : {};
-    return this.templatesRepo.find({
-      where,
-      order: { sortOrder: 'ASC', name: 'ASC' },
-    });
+    try {
+      const rows = await this.templatesRepo.find({
+        where,
+        order: { sortOrder: 'ASC', name: 'ASC' },
+      });
+      return rows.length ? rows : this.getBuiltinTemplates();
+    } catch {
+      return this.getBuiltinTemplates();
+    }
+  }
+
+  private toFallbackTemplate(input: {
+    key: string;
+    name: string;
+    category: string;
+    description: string;
+    sortOrder: number;
+    payload: Record<string, unknown>;
+  }): RecommendationTemplateEntity {
+    const now = new Date();
+    return {
+      key: input.key,
+      name: input.name,
+      category: input.category,
+      description: input.description,
+      active: true,
+      sortOrder: input.sortOrder,
+      payloadJson: JSON.stringify(input.payload),
+      createdAt: now,
+      updatedAt: now,
+    } as RecommendationTemplateEntity;
+  }
+
+  getBuiltinTemplates(): RecommendationTemplateEntity[] {
+    return [
+      this.toFallbackTemplate({
+        key: 'student_room',
+        name: 'Student / Room seeker',
+        category: 'Rooms',
+        description: 'Single rooms, double rooms and self-contained units.',
+        sortOrder: 10,
+        payload: {
+          listingType: 'rent',
+          propertyTypes: ['Single Room', 'Double Room', 'Self-contained', 'Studio'],
+        },
+      }),
+      this.toFallbackTemplate({
+        key: 'family_home',
+        name: 'Family home',
+        category: 'Houses',
+        description: 'Bungalows, townhouses and larger family rentals.',
+        sortOrder: 20,
+        payload: {
+          listingType: 'rent',
+          propertyTypes: ['Bungalow', 'Townhouse', 'Condominium', 'Apartment', 'House'],
+        },
+      }),
+      this.toFallbackTemplate({
+        key: 'city_professional',
+        name: 'City professional',
+        category: 'Apartments',
+        description: 'Studios, condominiums and self-contained apartments.',
+        sortOrder: 30,
+        payload: {
+          listingType: 'rent',
+          propertyTypes: ['Studio', 'Self-contained', 'Condominium', 'Apartment'],
+        },
+      }),
+      this.toFallbackTemplate({
+        key: 'business_space',
+        name: 'Business space',
+        category: 'Commercial',
+        description: 'Shop units, stalls, plazas, storage and depots.',
+        sortOrder: 40,
+        payload: {
+          listingType: 'rent',
+          propertyTypes: ['Shop Unit', 'Stall', 'Mall', 'Plaza', 'Corporate Tower', 'Storage', 'Depot', 'Shops Below, Flats Above'],
+        },
+      }),
+      this.toFallbackTemplate({
+        key: 'land_buyer',
+        name: 'Land buyer',
+        category: 'Land',
+        description: 'Plots, farmland, acreage and Mailo land.',
+        sortOrder: 50,
+        payload: {
+          listingType: 'sale',
+          propertyTypes: ['Plot of Land', 'Farmland', 'Acreage', 'Mailo Land'],
+        },
+      }),
+    ];
+  }
+
+  getTemplate(key: string): RecommendationTemplateEntity | undefined {
+    const clean = String(key || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    return this.getBuiltinTemplates().find((item) => item.key === clean);
   }
 
   async saveTemplate(input: Partial<RecommendationTemplateEntity> & { key: string }): Promise<RecommendationTemplateEntity> {

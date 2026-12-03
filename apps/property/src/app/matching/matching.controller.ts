@@ -66,6 +66,7 @@ interface GrpcRecommendationsRequest {
   hasMinScore?: boolean;
   hasLimit?: boolean;
   hasOffset?: boolean;
+  templateKey?: string;
 }
 
 interface UpdateAdminRecommendationSettingsRequest {
@@ -85,8 +86,32 @@ interface SaveRecommendationTemplateRequest {
   payloadJson?: string;
 }
 
-function numberOrUndefined(value: number | undefined, present = true): number | undefined {
-  return present && value != null ? value : undefined;
+function numberOrUndefined(value: number | undefined, present?: boolean): number | undefined {
+  if (present) return value;
+  return value != null && value !== 0 ? value : undefined;
+}
+
+function locationHasPoint(location: GrpcLocation | undefined): boolean {
+  if (!location) return false;
+  return Boolean(location.hasPoint ?? ((location.lat != null && location.lat !== 0) || (location.lon != null && location.lon !== 0)));
+}
+
+function locationHasRadius(location: GrpcLocation | undefined): boolean {
+  if (!location) return false;
+  return Boolean(location.hasRadius ?? (location.radiusKm != null && location.radiusKm > 0));
+}
+
+function locationHasBox(location: GrpcLocation | undefined): boolean {
+  if (!location) return false;
+  if (location.hasBox) return true;
+  return (
+    location.latMin != null &&
+    location.latMax != null &&
+    location.lonMin != null &&
+    location.lonMax != null &&
+    location.latMax > location.latMin &&
+    location.lonMax > location.lonMin
+  );
 }
 
 function weightInput(weights: GrpcWeights | undefined): Partial<Weights> | undefined {
@@ -108,7 +133,7 @@ export class MatchingController {
   @GrpcMethod('PropertyService', 'GetRecommendations')
   async getRecommendations(req: GrpcRecommendationsRequest) {
     const body = {
-      listingType: req.listingType || 'rent',
+      listingType: req.listingType || undefined,
       currency: req.currency || 'UGX',
       propertyTypes: req.propertyTypes,
       budgetMin: numberOrUndefined(req.budgetMin, req.hasBudgetMin),
@@ -118,13 +143,13 @@ export class MatchingController {
       minSizeSqm: numberOrUndefined(req.minSizeSqm, req.hasMinSizeSqm),
       location: req.location
         ? {
-            lat: req.location.hasPoint ? req.location.lat : undefined,
-            lon: req.location.hasPoint ? req.location.lon : undefined,
-            radiusKm: req.location.hasRadius ? req.location.radiusKm : undefined,
+            lat: locationHasPoint(req.location) ? req.location.lat : undefined,
+            lon: locationHasPoint(req.location) ? req.location.lon : undefined,
+            radiusKm: locationHasRadius(req.location) ? req.location.radiusKm : undefined,
             areas: req.location.areas,
             district: req.location.district,
             city: req.location.city,
-            box: req.location.hasBox
+            box: locationHasBox(req.location)
               ? {
                   latMin: req.location.latMin,
                   latMax: req.location.latMax,
@@ -146,6 +171,7 @@ export class MatchingController {
       personalize: req.personalize,
       strictPropertyType: req.strictPropertyType,
       strictMinPrice: req.strictMinPrice,
+      templateKey: req.templateKey,
     };
 
     const parsed = parseRecommendationRequest(body);
@@ -153,6 +179,7 @@ export class MatchingController {
     const result = await this.matching.recommendEntities(pref, {
       deviceId: req.deviceId || null,
       customerId: req.customerId || null,
+      templateKey: req.templateKey || null,
       personalize: req.personalize !== false,
       minScore: parsed.minScore,
       limit: parsed.limit,

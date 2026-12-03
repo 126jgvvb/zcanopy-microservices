@@ -1589,14 +1589,19 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     const limit = Math.max(1, Math.min(50, Number(opts.limit ?? dto.limit) || 10));
     const page = Math.max(1, Number(opts.page ?? dto.page) || 1);
     const pref = { ...this.searchPreferenceFromDto(dto), ...(opts.extraPreference ?? {}) };
-    const result = await this.matching.recommendEntities(pref, {
-      deviceId: identity.deviceId,
-      customerId: identity.customerId,
-      personalize: Boolean(identity.deviceId || identity.customerId),
-      limit,
-      offset: (page - 1) * limit,
-    });
-    return { results: result.results, total: result.page.passedHardFilters };
+    try {
+      const result = await this.matching.recommendEntities(pref, {
+        deviceId: identity.deviceId,
+        customerId: identity.customerId,
+        personalize: Boolean(identity.deviceId || identity.customerId),
+        limit,
+        offset: (page - 1) * limit,
+      });
+      return { results: result.results, total: result.page.passedHardFilters };
+    } catch (err) {
+      this.logger.warn(`Recommendation ranking failed, falling back to direct query: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   private async enrichPropertyRows(

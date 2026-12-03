@@ -1132,6 +1132,7 @@ message GetRecommendationsRequest {
   bool hasMinScore = 27;
   bool hasLimit = 28;
   bool hasOffset = 29;
+  string templateKey = 30;
 }
 
 message RecommendationReason {

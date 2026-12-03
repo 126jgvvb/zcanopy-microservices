@@ -84,6 +84,7 @@ export interface BehavioralProfile {
 
 export interface Preference {
   listingType: ListingType;
+  requestedListingType?: boolean;
   currency: string;
   propertyTypes?: readonly PropertyType[];
   budgetMin?: number;

@@ -14,12 +14,14 @@ import {
   DEFAULT_RADIUS_KM,
 } from './scoring/constants';
 import { passesHardFilters } from './scoring/hard-filters';
+import { qualityBoost } from './scoring/quality-boost';
 import { scoreListing, sortMatches } from './scoring/score-listing';
 import type {
   BehavioralProfile,
   Listing,
   MatchPage,
   Preference,
+  ScoreContext,
   ScoredListing,
   RecommendationOptions,
 } from './domain/types';
@@ -54,6 +56,7 @@ export interface MatchEntityResult {
 export interface RecommendForUserOptions extends RecommendationOptions {
   deviceId?: string | null;
   customerId?: string | null;
+  templateKey?: string | null;
   personalize?: boolean;
 }
 
@@ -129,6 +132,7 @@ export class MatchingService {
     const candidates = await this.candidates.findCandidates(enriched.pref);
     return this.rankListings(candidates, enriched.pref, {
       ...opts,
+      allowFallback: true,
       minScore: opts.minScore ?? settings.minScore ?? DEFAULT_MIN_SCORE,
     });
   }
@@ -143,6 +147,7 @@ export class MatchingService {
     const byId = new Map(candidates.map((listing) => [listing.id, listing]));
     const page = this.rankListings(candidates, enriched.pref, {
       ...opts,
+      allowFallback: true,
       minScore: opts.minScore ?? settings.minScore ?? DEFAULT_MIN_SCORE,
     });
     const ids = page.items.map((item) => item.listing.id);
@@ -160,16 +165,17 @@ export class MatchingService {
     };
   }
 
-  rankListings(listings: readonly Listing[], pref: Preference, opts: RecommendationOptions = {}): MatchPage {
+  rankListings(listings: readonly Listing[], pref: Preference, opts: RecommendationOptions & { allowFallback?: boolean } = {}): MatchPage {
     const minScore = Number.isFinite(opts.minScore) ? (opts.minScore as number) : DEFAULT_MIN_SCORE;
     const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
     const offset = Math.max(0, opts.offset ?? 0);
     const now = opts.now ?? new Date();
+    const allowFallback = opts.allowFallback === true;
 
     const passed = listings.filter((listing) => passesHardFilters(listing, pref));
     const scored: ScoredListing[] = [];
     for (const listing of passed) {
-      const match = scoreListing(listing, pref, { now, typicalPricePerSqm: null });
+      const match = this.scoreListingOrFallback(listing, pref, { now, typicalPricePerSqm: null }, allowFallback);
       if (match && match.score >= minScore) scored.push(match);
     }
 
@@ -187,6 +193,25 @@ export class MatchingService {
       passedHardFilters: passed.length,
       returned: items.length,
       minScore,
+    };
+  }
+
+  private scoreListingOrFallback(
+    listing: Listing,
+    pref: Preference,
+    ctx: ScoreContext,
+    allowFallback: boolean,
+  ): ScoredListing | null {
+    const scored = scoreListing(listing, pref, ctx);
+    if (scored) return scored;
+    if (!allowFallback) return null;
+    const boost = qualityBoost(listing, ctx.now);
+    return {
+      listing,
+      score: Math.min(100, Math.round(boost * 100 * 10) / 10),
+      breakdown: {},
+      reasons: [{ code: 'DEFAULT_RECOMMENDATION', tone: 'good', text: 'A good starting point for you' }],
+      qualityBoost: boost,
     };
   }
 
@@ -283,8 +308,15 @@ export class MatchingService {
     const personalize = opts.personalize !== false;
     const deviceId = opts.deviceId ?? null;
     const customerId = opts.customerId ?? null;
-    const profile = personalize ? await this.activity.buildBehavioralProfile(deviceId, customerId, historyLimit) : null;
-    const templatePayload = profile ? {} : await this.getTemplatePayload(deviceId, customerId);
+    let profile: BehavioralProfile | null = null;
+    if (personalize) {
+      try {
+        profile = await this.activity.buildBehavioralProfile(deviceId, customerId, historyLimit);
+      } catch {
+        profile = null;
+      }
+    }
+    const templatePayload = profile ? {} : await this.getTemplatePayload(deviceId, customerId, opts.templateKey);
 
     const bounds = profilePriceBounds(profile);
     const locationFromProfile = profile?.lat != null || profile?.areas?.length || profile?.district || profile?.city
@@ -308,9 +340,16 @@ export class MatchingService {
         }
       : undefined;
 
+    const inferredPropertyTypes = mergeArrays(pref.propertyTypes, profile?.propertyTypes, templatePayload.propertyTypes);
+    const inferredListingType = pref.requestedListingType
+      ? pref.listingType
+      : profile?.listingType ?? templatePayload.listingType ?? pref.listingType;
+
     const merged: Preference = {
       ...pref,
-      propertyTypes: mergeArrays(pref.propertyTypes, profile?.propertyTypes, templatePayload.propertyTypes),
+      listingType: inferredListingType,
+      propertyTypes: inferredPropertyTypes,
+      candidatePropertyTypes: pref.candidatePropertyTypes ?? inferredPropertyTypes,
       budgetMin: mergeNumbers(templatePayload.budgetMin, bounds.budgetMin, pref.budgetMin),
       budgetMax: mergeNumbers(templatePayload.budgetMax, bounds.budgetMax, pref.budgetMax),
       bedrooms: mergeNumbers(templatePayload.bedrooms, profile?.bedrooms, pref.bedrooms),
@@ -327,18 +366,28 @@ export class MatchingService {
     return { pref: merged, profile };
   }
 
-  private async getTemplatePayload(deviceId: string | null, customerId: string | null): Promise<TemplatePayload> {
-    const template = await this.activity.getTemplate(deviceId, customerId);
-    if (!template) return {};
-    if (template instanceof RecommendationProfileEntity) {
-      const row = await this.settings.listTemplates(true).then((rows) => rows.find((item) => item.key === template.templateKey));
-      return parseTemplatePayload(row?.payloadJson);
+  private async getTemplatePayload(
+    deviceId: string | null,
+    customerId: string | null,
+    requestTemplateKey?: string | null,
+  ): Promise<TemplatePayload> {
+    try {
+      const saved = await this.activity.getTemplate(deviceId, customerId);
+      const savedKey = this.templateKey(saved);
+      const key = String(requestTemplateKey || '').trim().toLowerCase() || savedKey;
+      if (!key) return {};
+      const rows = await this.settings.listTemplates(true);
+      const dbTemplate = rows.find((item) => item.key === key);
+      const fallbackTemplate = this.settings.getTemplate(key);
+      return parseTemplatePayload(dbTemplate?.payloadJson ?? fallbackTemplate?.payloadJson);
+    } catch {
+      return {};
     }
-    if (template instanceof DeviceIdentityEntity) {
-      const row = await this.settings.listTemplates(true).then((rows) => rows.find((item) => item.key === template.templateKey));
-      return parseTemplatePayload(row?.payloadJson);
-    }
-    return {};
+  }
+
+  private templateKey(template: RecommendationProfileEntity | DeviceIdentityEntity | null | undefined): string {
+    if (!template) return '';
+    return String(template.templateKey || '').trim().toLowerCase();
   }
 
   async rankWithStats(listings: readonly Listing[], pref: Preference, opts: RecommendationOptions): Promise<MatchPage> {
