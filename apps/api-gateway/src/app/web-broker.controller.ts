@@ -15,6 +15,23 @@ export class WebBrokerController {
     return req.user?.brokerCode || req.user?.username || req.session?.brokerCode || '';
   }
 
+  private mapCreatePropertyBody(req: any, body: any) {
+    const payload = body ?? {};
+    const lat = payload.lat ?? payload.coordinates?.lat;
+    const lng = payload.lng ?? payload.coordinates?.lng;
+    const coordinates =
+      lat != null && lng != null
+        ? { lat: Number(lat), lng: Number(lng) }
+        : undefined;
+    return {
+      ...payload,
+      brokersUniqueCode: this.getBrokerCode(req),
+      lat: coordinates?.lat,
+      lng: coordinates?.lng,
+      coordinates,
+    };
+  }
+
   /**
    * Accept both the Spaces origin (`<bucket>.<region>.digitaloceanspaces.com`)
    * and the Spaces CDN (`<bucket>.<region>.cdn.digitaloceanspaces.com`).
@@ -106,10 +123,10 @@ export class WebBrokerController {
   @ApiOperation({ summary: 'Create property from web dashboard' })
   async createProperty(@Req() req: any, @Body() body: any) {
     this.logger.log(`Web broker create property for ${this.getBrokerCode(req)}`);
-    return this.proxyService.forwardToProperty('CreateProperty', {
-      ...body,
-      brokersUniqueCode: this.getBrokerCode(req),
-    });
+    return this.proxyService.forwardToProperty(
+      'CreateProperty',
+      this.mapCreatePropertyBody(req, body),
+    );
   }
 
   @Put('properties/:id')

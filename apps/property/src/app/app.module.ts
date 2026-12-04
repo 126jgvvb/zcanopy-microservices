@@ -13,11 +13,21 @@ import { CustomerPropertyAccessEntity } from './entity/customer-property-access.
 import { CustomerFavoriteEntity } from './entity/customer-favorite.entity';
 import { CustomerCommentEntity } from './entity/customer-comment.entity';
 import { CustomerRatingEntity } from './entity/customer-rating.entity';
+import { DeviceIdentityEntity } from './activity/entity/device-identity.entity';
+import { PropertyViewEntity } from './activity/entity/property-view.entity';
+import { RecommendationProfileEntity } from './matching/entity/recommendation-profile.entity';
+import { RecommendationSettingEntity } from './matching/entity/recommendation-setting.entity';
+import { RecommendationTemplateEntity } from './matching/entity/recommendation-template.entity';
+import { ActivityModule } from './activity/activity.module';
+import { MatchingController } from './matching/matching.controller';
+import { MatchingModule } from './matching/matching.module';
 import { join } from 'path';
 
 @Module({
   imports: [
     HttpModule,
+    ActivityModule,
+    MatchingModule,
     ConfigModule.forRoot({ isGlobal: true, envFilePath: 'apps/property/.env' }),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
@@ -35,7 +45,19 @@ import { join } from 'path';
             idleTimeoutMillis: 30_000,
             connectionTimeoutMillis: 15_000,
           },
-          entities: [PropertyEntity, CustomerSearchEntity, CustomerPropertyAccessEntity, CustomerFavoriteEntity, CustomerCommentEntity, CustomerRatingEntity],
+          entities: [
+            PropertyEntity,
+            CustomerSearchEntity,
+            CustomerPropertyAccessEntity,
+            CustomerFavoriteEntity,
+            CustomerCommentEntity,
+            CustomerRatingEntity,
+            DeviceIdentityEntity,
+            PropertyViewEntity,
+            RecommendationProfileEntity,
+            RecommendationSettingEntity,
+            RecommendationTemplateEntity,
+          ],
           // synchronize introspects the whole schema on every boot and issues
           // DDL itself. That is slow, memory-hungry on a large schema, and can
           // silently alter columns. Keep it opt-out via env so it can be
@@ -45,7 +67,19 @@ import { join } from 'path';
         };
       },
     }),
-    TypeOrmModule.forFeature([PropertyEntity, CustomerSearchEntity, CustomerPropertyAccessEntity, CustomerFavoriteEntity, CustomerCommentEntity, CustomerRatingEntity]),
+    TypeOrmModule.forFeature([
+      PropertyEntity,
+      CustomerSearchEntity,
+      CustomerPropertyAccessEntity,
+      CustomerFavoriteEntity,
+      CustomerCommentEntity,
+      CustomerRatingEntity,
+      DeviceIdentityEntity,
+      PropertyViewEntity,
+      RecommendationProfileEntity,
+      RecommendationSettingEntity,
+      RecommendationTemplateEntity,
+    ]),
     
     ClientsModule.registerAsync([
       {
@@ -94,7 +128,7 @@ import { join } from 'path';
       },
   ]),
   ],
-  controllers: [AppController, PropertyController],
+  controllers: [AppController, PropertyController, MatchingController],
   providers: [AppService, PropertyService],
 })
 export class AppModule {}

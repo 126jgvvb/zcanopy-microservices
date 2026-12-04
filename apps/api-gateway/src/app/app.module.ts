@@ -11,8 +11,11 @@ import { BrokerController } from './broker.controller';
 import { BrokerPublicController } from './broker-public.controller';
 import { BrokerSessionController } from './broker-session.controller';
 import { PropertyController } from './property.controller';
+import { RecommendationController } from './recommendation.controller';
 import { PaymentController } from './payment.controller';
 import { AdminController } from './admin.controller';
+import { AdminRecommendationController } from './admin-recommendation.controller';
+import { ActivityController } from './activity.controller';
 import { CustomerController } from './customer.controller';
 import { ListingsController } from './listings.controller';
 import { SubscriptionsController } from './subscriptions.controller';
@@ -32,6 +35,7 @@ import { CustomerWebController } from './customer-web.controller';
 import { ProxyService } from './proxy.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { SessionMiddleware } from './session.middleware';
+import { RequestContextMiddleware } from './request-context.middleware';
 import { SpacesService } from './spaces.service';
 import { VideoTranscodeService } from './video-transcode.service';
 import { join } from 'path';
@@ -130,7 +134,7 @@ import { join } from 'path';
       },
     ]),
   ],
-  controllers: [AppController, AuthController, BrokerController, BrokerPublicController, BrokerSessionController, PropertyController, PaymentController, AdminController, CustomerController, ListingsController, SubscriptionsController, BookingsController, PaymentLegacyController, GateWayController, NotificationController, UsersController, PublicController, WebPublicController, WebAuthController, WebBrokerController, WebCustomerController, WebSessionController, UploadController, CustomerWebController],
+  controllers: [AppController, AuthController, BrokerController, BrokerPublicController, BrokerSessionController, PropertyController, RecommendationController, ActivityController, PaymentController, AdminController, AdminRecommendationController, CustomerController, ListingsController, SubscriptionsController, BookingsController, PaymentLegacyController, GateWayController, NotificationController, UsersController, PublicController, WebPublicController, WebAuthController, WebBrokerController, WebCustomerController, WebSessionController, UploadController, CustomerWebController],
   providers: [AppService, ProxyService, JwtAuthGuard, SpacesService, VideoTranscodeService],
 })
 export class AppModule implements NestModule, OnModuleInit {
@@ -143,6 +147,7 @@ export class AppModule implements NestModule, OnModuleInit {
   }
 
   configure(consumer: MiddlewareConsumer) {
+    consumer.apply(RequestContextMiddleware).forRoutes('*');
     consumer.apply(SessionMiddleware).forRoutes('*');
   }
 }

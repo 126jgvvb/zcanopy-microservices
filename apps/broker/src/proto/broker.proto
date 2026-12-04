@@ -43,6 +43,9 @@ service BrokerService{
   rpc GetSubscriptionDetails (GetSubscriptionDetailsRequest) returns (GetSubscriptionDetailsResponse);
   rpc RegisterBroker (RegisterBrokerRequest) returns (RegisterBrokerResponse);
   rpc UpgradeCustomerToBroker (UpgradeCustomerToBrokerRequest) returns (UpgradeCustomerToBrokerResponse);
+  rpc SendCustomerUpgradeOtp (SendCustomerUpgradeOtpRequest) returns (SendCustomerUpgradeOtpResponse);
+  rpc VerifyCustomerUpgradeOtp (VerifyCustomerUpgradeOtpRequest) returns (VerifyCustomerUpgradeOtpResponse);
+  rpc GetBrokerByCustomerId (GetBrokerByCustomerIdRequest) returns (GetBrokerByCustomerIdResponse);
   rpc SendBrokerOtp (SendBrokerOtpRequest) returns (SendBrokerOtpResponse);
   rpc VerifyBrokerOtp (VerifyBrokerOtpRequest) returns (VerifyBrokerOtpResponse);
   rpc VerifyOtp (VerifyOtpRequest) returns (VerifyOtpResponse);
@@ -616,6 +619,7 @@ message UpgradeCustomerToBrokerRequest {
   string legalName = 8;
   string idNumber = 9;
   string deviceId = 10;
+  string otp = 11;
 }
 
 message UpgradeCustomerToBrokerResponse {
@@ -630,6 +634,41 @@ message UpgradeCustomerToBrokerResponse {
   string sessionId = 9;
   string deviceId = 10;
   Broker broker = 11;
+}
+
+message SendCustomerUpgradeOtpRequest {
+  string customerId = 1;
+  string email = 2;
+  string phoneNumber = 3;
+}
+
+message SendCustomerUpgradeOtpResponse {
+  bool success = 1;
+  string message = 2;
+  int32 expiresInSeconds = 3;
+  string channel = 4;
+}
+
+message VerifyCustomerUpgradeOtpRequest {
+  string customerId = 1;
+  string email = 2;
+  string phoneNumber = 3;
+  string otp = 4;
+}
+
+message VerifyCustomerUpgradeOtpResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message GetBrokerByCustomerIdRequest {
+  string customerId = 1;
+}
+
+message GetBrokerByCustomerIdResponse {
+  bool success = 1;
+  string message = 2;
+  Broker broker = 3;
 }
 
 message SendBrokerOtpRequest {

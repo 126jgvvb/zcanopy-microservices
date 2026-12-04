@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException, Inject, HttpException, BadReques
 import { ClientProxy, ClientGrpc } from '@nestjs/microservices';
 import type { ClientGrpc as ClientGrpcType } from '@nestjs/microservices';
 import { lastValueFrom } from 'rxjs';
+import { RequestContext } from './request-context';
 
 // gRPC status codes (google.rpc.Code) mapped to the HTTP status the gateway
 // should surface. Without this every downstream failure looked identical to
@@ -96,6 +97,31 @@ export class ProxyService {
     throw factory(message ?? '');
   }
 
+  private normalizePropertyPayload(method: string, data: any) {
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return data;
+    const payload = { ...data };
+
+    if (payload.filters != null && typeof payload.filters === 'object') {
+      try {
+        payload.filtersJson = JSON.stringify(payload.filters);
+      } catch {
+        payload.filtersJson = '';
+      }
+      delete payload.filters;
+    }
+
+    if (Array.isArray(payload.resultPropertyIds)) {
+      payload.resultPropertyIdsJson = JSON.stringify(payload.resultPropertyIds);
+      delete payload.resultPropertyIds;
+    }
+
+    if ((method === 'GetFeaturedProperties' || method === 'GetProperties') && payload.deviceId) {
+      payload.personalize = true;
+    }
+
+    return payload;
+  }
+
   private async forwardGrpc(
     client: ClientGrpc,
     serviceName: string,
@@ -104,7 +130,10 @@ export class ProxyService {
   ) {
     try {
       const service = client.getService<any>(serviceName);
-      return await lastValueFrom(service[method](data));
+      const payload = RequestContext.enrich(data);
+      const normalized =
+        serviceName === 'PropertyService' ? this.normalizePropertyPayload(method, payload) : payload;
+      return await lastValueFrom(service[method](normalized));
     } catch (error) {
       this.rethrowAsHttp(error, serviceName, method);
     }

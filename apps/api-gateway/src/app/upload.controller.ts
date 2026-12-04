@@ -9,9 +9,11 @@ import {
   UseInterceptors,
   UploadedFile,
   Query,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { JwtAuthGuard } from './jwt-auth.guard';
 import { SpacesService } from './spaces.service';
 import { VideoTranscodeService } from './video-transcode.service';
 
@@ -39,6 +41,28 @@ export class UploadController {
       body.contentType,
       body.folder || 'properties',
     );
+  }
+
+  @Post('public')
+  @ApiOperation({
+    summary: 'Mark an uploaded Spaces object as publicly readable',
+  })
+  async makePublic(@Body() body: { key?: string; url?: string }) {
+    const keyOrUrl = body?.key || body?.url;
+    if (!keyOrUrl) {
+      throw new BadRequestException('key or url is required');
+    }
+    return this.spacesService.makePublic(keyOrUrl);
+  }
+
+  @Post('public/folder')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Backfill public-read ACL for every object in a media folder',
+  })
+  async makeFolderPublic(@Body() body: { folder?: string }) {
+    return this.spacesService.makeFolderPublic(body?.folder || 'properties');
   }
 
   @Post('proxy')

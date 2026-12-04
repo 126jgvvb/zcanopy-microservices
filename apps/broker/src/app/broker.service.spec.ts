@@ -17,7 +17,7 @@ function repoMock() {
 }
 
 function client() {
-  return { send: jest.fn(() => of({})) } as any;
+  return { send: jest.fn(() => of({})), emit: jest.fn() } as any;
 }
 
 describe('BrokerService', () => {
@@ -26,6 +26,7 @@ describe('BrokerService', () => {
   let payoutsRepo: any;
   let walletTxRepo: any;
   let clients: any;
+  let otpStore: any;
 
   beforeEach(() => {
     brokerRepo = repoMock();
@@ -33,14 +34,28 @@ describe('BrokerService', () => {
     walletTxRepo = repoMock();
     const feedbackRepo = repoMock();
     const fcmTokenRepo = repoMock();
+    const landlordVerificationRepo = repoMock();
+    const landlordRegistryRepo = repoMock();
+    const landlordRegistryPhoneRepo = repoMock();
     clients = { redis: client(), property: client(), payment: client(), admin: client() };
-    const otpStore = { generateAndStore: jest.fn(), verify: jest.fn(), ttlSeconds: 300 } as any;
+    otpStore = {
+      generateAndStore: jest.fn().mockResolvedValue('123456'),
+      store: jest.fn().mockResolvedValue(undefined),
+      checkAndSetCooldown: jest.fn().mockResolvedValue(0),
+      matches: jest.fn(),
+      verify: jest.fn(),
+      consume: jest.fn().mockResolvedValue(undefined),
+      ttlSeconds: 300,
+    } as any;
     service = new BrokerService(
       brokerRepo,
       payoutsRepo,
       walletTxRepo,
       feedbackRepo,
       fcmTokenRepo,
+      landlordVerificationRepo,
+      landlordRegistryRepo,
+      landlordRegistryPhoneRepo,
       clients.redis,
       clients.property,
       clients.payment,
@@ -50,11 +65,11 @@ describe('BrokerService', () => {
   });
 
   describe('getTierPrice', () => {
-    it('maps tiers to prices with a zero default', () => {
-      expect(service.getTierPrice('fibrous')).toBe(25000);
-      expect(service.getTierPrice('buttress')).toBe(50000);
-      expect(service.getTierPrice('prop')).toBe(0);
-      expect(service.getTierPrice('unknown')).toBe(0);
+    it('falls back to default tier prices when the admin lookup fails', async () => {
+      expect(await (service as any).getTierPrice('fibrous')).toBe(25000);
+      expect(await (service as any).getTierPrice('buttress')).toBe(50000);
+      expect(await (service as any).getTierPrice('prop')).toBe(0);
+      expect(await (service as any).getTierPrice('unknown')).toBe(0);
     });
   });
 
@@ -100,11 +115,15 @@ describe('BrokerService', () => {
       });
     });
 
-    it('throws when the broker is missing', async () => {
+    it('returns a failure result when the broker is missing', async () => {
       brokerRepo.findOne.mockResolvedValue(undefined);
       await expect(
         service.creditWallet({ brokerId: 'x', amount: 1, reason: 'r', createdBy: 'a' }),
-      ).rejects.toThrow(NotFoundException);
+      ).resolves.toEqual({
+        success: false,
+        message: 'Broker with id x not found',
+        newBalance: 0,
+      });
     });
   });
 
@@ -115,33 +134,143 @@ describe('BrokerService', () => {
       expect(res.newBalance).toBe(600);
     });
 
-    it('throws when funds are insufficient', async () => {
+    it('returns a failure result when funds are insufficient', async () => {
       brokerRepo.findOne.mockResolvedValue({ id: 'b1', walletBalance: 100 });
       await expect(
         service.debitWallet({ brokerId: 'b1', amount: 400, reason: 'r', createdBy: 'a' }),
-      ).rejects.toThrow(BadRequestException);
+      ).resolves.toEqual({
+        success: false,
+        message: 'Insufficient wallet balance',
+        newBalance: 100,
+      });
     });
   });
 
   describe('GetWallet', () => {
-    it('forwards the request to the payment microservice as a broker wallet', async () => {
-      clients.payment.send.mockReturnValue(of({ balance: 50, currency: 'UGX' }));
-      const res = await service.getWallet({ walletId: 'w1' });
-      expect(clients.payment.send).toHaveBeenCalledWith('getWallet', {
-        walletType: 'broker',
-        walletId: 'w1',
+    it('returns the broker wallet from the broker record', async () => {
+      brokerRepo.findOne.mockResolvedValue({
+        id: 'b1',
+        brokerCode: 'BROKER1',
+        username: 'Broker One',
+        walletBalance: 50,
+        heldBalance: 10,
       });
-      expect(res).toEqual({ balance: 50, currency: 'UGX' });
+      const res = await service.getWallet({ walletId: 'BROKER1' });
+      expect(res).toMatchObject({
+        balance: 50,
+        heldBalance: 10,
+        currency: 'UGX',
+        walletId: 'BROKER1',
+        name: 'Broker One',
+      });
     });
   });
 
   describe('getBrokerById', () => {
-    it('returns the broker and throws when missing', async () => {
+    it('returns the sanitized broker and a null broker when missing', async () => {
       brokerRepo.findOne.mockResolvedValue({ id: 'b1' });
-      expect(await service.getBrokerById('b1')).toEqual({ id: 'b1' });
+      const res: any = await service.getBrokerById({ id: 'b1' });
+      expect(res.broker).toMatchObject({ id: 'b1' });
 
       brokerRepo.findOne.mockResolvedValue(undefined);
-      await expect(service.getBrokerById('missing')).rejects.toThrow(NotFoundException);
+      await expect(service.getBrokerById({ id: 'missing' })).resolves.toEqual({ broker: null });
+    });
+  });
+
+  describe('customer broker upgrade OTP', () => {
+    it('does not send a code when the customer is already a broker', async () => {
+      brokerRepo.findOne.mockResolvedValue({ id: 'b1', customerId: 'c1' });
+      const res: any = await service.sendCustomerUpgradeOtp({
+        customerId: 'c1',
+        email: 'user@example.com',
+        phoneNumber: '+256700000000',
+      });
+
+      expect(res).toMatchObject({ success: true, channel: 'none' });
+      expect(otpStore.generateAndStore).not.toHaveBeenCalled();
+      expect(clients.redis.emit).not.toHaveBeenCalled();
+    });
+
+    it('sends the same code to the email and phone channels', async () => {
+      brokerRepo.findOne.mockResolvedValue(undefined);
+      const res: any = await service.sendCustomerUpgradeOtp({
+        customerId: 'c1',
+        email: 'User@Example.com',
+        phoneNumber: '+256700000000',
+      });
+
+      expect(res).toMatchObject({ success: true, channel: 'email+sms' });
+      expect(otpStore.generateAndStore).toHaveBeenCalledWith('email', 'user@example.com');
+      expect(otpStore.store).toHaveBeenCalledWith('phone', '+256700000000', '123456');
+      expect(clients.redis.emit).toHaveBeenCalledWith(
+        'send_email_otp',
+        expect.objectContaining({ otp: '123456', email: 'user@example.com', purpose: 'broker-upgrade' }),
+      );
+      expect(clients.redis.emit).toHaveBeenCalledWith(
+        'send_sms_otp',
+        expect.objectContaining({ otp: '123456', phoneNumber: '+256700000000', purpose: 'broker-upgrade' }),
+      );
+    });
+
+    it('verifies either channel and stores the verified marker', async () => {
+      (service as any).redis = {
+        get: jest.fn(),
+        set: jest.fn().mockResolvedValue('OK'),
+        del: jest.fn(),
+      };
+      otpStore.matches.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+      const res = await service.verifyCustomerUpgradeOtp({
+        customerId: 'c1',
+        email: 'User@Example.com',
+        phoneNumber: '+256700000000',
+        otp: '123456',
+      });
+
+      expect(res).toEqual({ success: true, message: 'Verification code confirmed' });
+      expect(otpStore.consume).toHaveBeenCalledWith('email', 'user@example.com');
+      expect(otpStore.consume).toHaveBeenCalledWith('phone', '+256700000000');
+      expect((service as any).redis.set).toHaveBeenCalledWith(
+        'broker:upgrade:verified:c1',
+        expect.any(String),
+        'EX',
+        1800,
+      );
+    });
+
+    it('rejects an upgrade without a verified marker or submitted OTP', async () => {
+      (service as any).redis = {
+        get: jest.fn().mockResolvedValue(null),
+        set: jest.fn(),
+        del: jest.fn(),
+      };
+      brokerRepo.findOne.mockResolvedValue(undefined);
+
+      await expect(
+        service.upgradeCustomerToBroker({
+          customerId: 'c1',
+          fullName: 'Customer One',
+          email: 'user@example.com',
+          phoneNumber: '+256700000000',
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('finds a sanitized broker by customer id', async () => {
+      brokerRepo.findOne.mockResolvedValue({
+        id: 'b1',
+        customerId: 'c1',
+        brokerCode: 'BROKER1',
+        email: 'user@example.com',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const res: any = await service.getBrokerByCustomerId({ customerId: 'c1' });
+      expect(res).toMatchObject({
+        success: true,
+        broker: { id: 'b1', customerId: 'c1', brokerCode: 'BROKER1' },
+      });
     });
   });
 });

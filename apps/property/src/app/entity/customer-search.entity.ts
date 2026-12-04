@@ -1,5 +1,7 @@
-import {Entity,Column,PrimaryGeneratedColumn} from 'typeorm';
+import {Entity,Column,Index,PrimaryGeneratedColumn} from 'typeorm';
 
+@Index(['customerId', 'createdAt'])
+@Index(['deviceId', 'createdAt'])
 @Entity()
 export class CustomerSearchEntity{
   @PrimaryGeneratedColumn()
@@ -7,6 +9,9 @@ export class CustomerSearchEntity{
 
   @Column({default:''})
   customerId!:string;
+
+  @Column({type:'text',nullable:true})
+  deviceId!:string | null;
 
   @Column({default:''})
   query!:string;
@@ -19,6 +24,12 @@ export class CustomerSearchEntity{
 
   @Column({default:''})
   propertyType!:string;
+
+  @Column({default:'rent'})
+  listingKind!:string;
+
+  @Column({default:false})
+  hasVideoTour!:boolean;
 
   @Column({default:''})
   filtersJson!:string;

@@ -3,7 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
   PutObjectCommand,
+  PutObjectAclCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createReadStream, createWriteStream } from 'fs';
@@ -64,6 +66,86 @@ export class SpacesService {
       key,
       publicUrl: `${this.cdnBaseUrl}/${key}`,
     };
+  }
+
+  /**
+   * DigitalOcean Spaces ignores the ACL when it is only present in a presigned
+   * URL. Explicitly setting it after the upload guarantees the object is
+   * readable from the CDN.
+   */
+  async makePublic(keyOrUrl: string) {
+    const key = this.mediaKey(keyOrUrl);
+    await this.s3.send(
+      new PutObjectAclCommand({
+        Bucket: this.bucket,
+        Key: key,
+        ACL: 'public-read',
+      }),
+    );
+
+    return { key, publicUrl: this.publicUrlFor(key) };
+  }
+
+  async makeFolderPublic(folder = 'properties') {
+    const prefix = `${folder.replace(/^\/+|\/+$/g, '')}/`;
+    let continuationToken: string | undefined;
+    let updated = 0;
+
+    do {
+      const page = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+
+      for (const object of page.Contents ?? []) {
+        if (!object.Key) continue;
+        await this.s3.send(
+          new PutObjectAclCommand({
+            Bucket: this.bucket,
+            Key: object.Key,
+            ACL: 'public-read',
+          }),
+        );
+        updated += 1;
+      }
+
+      continuationToken = page.IsTruncated
+        ? page.NextContinuationToken
+        : undefined;
+    } while (continuationToken);
+
+    return { folder, updated };
+  }
+
+  private mediaKey(keyOrUrl: string): string {
+    const raw = (keyOrUrl || '').trim();
+    if (!raw) {
+      throw new BadRequestException('key is required');
+    }
+
+    let key = raw;
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        key = decodeURIComponent(new URL(raw).pathname);
+      } catch {
+        throw new BadRequestException('Invalid media URL');
+      }
+    }
+
+    key = key.replace(/^\/+/, '').split('?')[0];
+    if (
+      !key ||
+      key.includes('..') ||
+      key.includes('\\') ||
+      !key.startsWith('properties/')
+    ) {
+      throw new BadRequestException('Invalid media key');
+    }
+
+    return key;
   }
 
   async uploadBuffer(

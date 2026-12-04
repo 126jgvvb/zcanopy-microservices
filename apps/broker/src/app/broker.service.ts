@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
-import { BrokerDto, RequestOtpDto, ResendOtpDto, LoginBrokerDto, CreateBrokerSessionDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, GetBrokerByCodeDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, SetupBrokerAccountDto, SearchBrokersDto, ValidateBrokerDto, GetBrokerByIdDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, RegisterBrokerDto, SendBrokerOtpDto, VerifyBrokerOtpDto, UpgradeCustomerToBrokerDto } from './dtos/broker-dto';
+import { BrokerDto, RequestOtpDto, ResendOtpDto, LoginBrokerDto, CreateBrokerSessionDto, GetBrokerSessionsDto, RevokeBrokerSessionDto, GetBrokerByCodeDto, UpdateBrokerSettingsDto, GetAvailableTiersDto, SubmitBrokerFeedbackDto, GetBrokerMessagesDto, LogoutBrokerDto, UnsubscribeBrokerDto, RequestUnsubscribeOtpDto, SetupBrokerAccountDto, SearchBrokersDto, ValidateBrokerDto, GetBrokerByIdDto, GetSubscriptionDetailsDto, SaveUserInfoDto, UpdateUserFieldDto, RegisterBrokerDto, SendBrokerOtpDto, VerifyBrokerOtpDto, UpgradeCustomerToBrokerDto, SendCustomerUpgradeOtpDto, VerifyCustomerUpgradeOtpDto, GetBrokerByCustomerIdDto } from './dtos/broker-dto';
 import { BrokerEntity } from '../entity/broker.entity';
 import { PayoutsEntity } from '../entity/payouts.entity';
 import { BrokerWalletTransactionEntity } from '../entity/broker-wallet-transaction.entity';
@@ -993,6 +993,152 @@ private getEmptyBroker(): any {
         }
     }
 
+    private readonly UPGRADE_VERIFIED_PREFIX = 'broker:upgrade:verified:';
+    private readonly UPGRADE_VERIFIED_TTL = 30 * 60;
+
+    private upgradeVerifiedKey(customerId: string): string {
+        return `${this.UPGRADE_VERIFIED_PREFIX}${customerId}`;
+    }
+
+    /**
+     * Sends a single verification code to both the customer's email and phone
+     * so the upgrade flow has one OTP to enter regardless of the channel the
+     * code arrives through.
+     */
+    async sendCustomerUpgradeOtp(dto: SendCustomerUpgradeOtpDto) {
+        try {
+            const customerId = dto.customerId?.trim();
+            const email = dto.email?.trim().toLowerCase();
+            const phoneNumber = dto.phoneNumber?.trim();
+
+            if (!customerId || !email || !phoneNumber) {
+                throw new BadRequestException('customerId, email and phoneNumber are required');
+            }
+
+            const existing = await this.brokerRepo.findOne({ where: { customerId } });
+            if (existing) {
+                return {
+                    success: true,
+                    message: 'This account is already a broker',
+                    expiresInSeconds: 0,
+                    channel: 'none',
+                };
+            }
+
+            const emailWait = await this.otpStore.checkAndSetCooldown('email', email);
+            if (emailWait > 0) {
+                return {
+                    success: false,
+                    message: `Please wait ${emailWait} second(s) before requesting another code`,
+                };
+            }
+            const phoneWait = await this.otpStore.checkAndSetCooldown('phone', phoneNumber);
+            if (phoneWait > 0) {
+                return {
+                    success: false,
+                    message: `Please wait ${phoneWait} second(s) before requesting another code`,
+                };
+            }
+
+            const otp = await this.otpStore.generateAndStore('email', email);
+            await this.otpStore.store('phone', phoneNumber, otp);
+
+            this.redisClient.emit('send_email_otp', {
+                otp,
+                email,
+                ttlSeconds: this.otpStore.ttlSeconds,
+                purpose: 'broker-upgrade',
+            });
+            this.redisClient.emit('send_sms_otp', {
+                otp,
+                phoneNumber,
+                ttlSeconds: this.otpStore.ttlSeconds,
+                purpose: 'broker-upgrade',
+            });
+
+            this.logger.log(`Broker upgrade OTP sent to ${email} and ${phoneNumber}`);
+
+            return {
+                success: true,
+                message: 'A verification code was sent to your email and phone number',
+                expiresInSeconds: this.otpStore.ttlSeconds,
+                channel: 'email+sms',
+            };
+        } catch (err) {
+            this.logger.error('Failed to send broker upgrade OTP:', err);
+            throw err;
+        }
+    }
+
+    /**
+     * Verifies the upgrade OTP against either channel (the same code is sent
+     * to both) and remembers the customer for a short window so the final
+     * upgrade call does not need the user to re-enter the code.
+     */
+    async verifyCustomerUpgradeOtp(dto: VerifyCustomerUpgradeOtpDto) {
+        try {
+            const customerId = dto.customerId?.trim();
+            const email = dto.email?.trim().toLowerCase();
+            const phoneNumber = dto.phoneNumber?.trim();
+            const otp = String(dto.otp || '').trim();
+
+            if (!customerId || !email || !phoneNumber || !otp) {
+                throw new BadRequestException('customerId, email, phoneNumber and otp are required');
+            }
+
+            const emailMatch = await this.otpStore.matches('email', email, otp);
+            const phoneMatch = emailMatch
+                ? false
+                : await this.otpStore.matches('phone', phoneNumber, otp);
+
+            if (!emailMatch && !phoneMatch) {
+                throw new BadRequestException('Invalid or expired verification code');
+            }
+
+            await this.otpStore.consume('email', email);
+            await this.otpStore.consume('phone', phoneNumber);
+            await this.redis.set(
+                this.upgradeVerifiedKey(customerId),
+                JSON.stringify({ email, phoneNumber }),
+                'EX',
+                this.UPGRADE_VERIFIED_TTL,
+            );
+
+            return { success: true, message: 'Verification code confirmed' };
+        } catch (err) {
+            this.logger.error('Failed to verify broker upgrade OTP:', err);
+            throw err;
+        }
+    }
+
+    async getBrokerByCustomerId(dto: GetBrokerByCustomerIdDto) {
+        try {
+            const customerId = dto.customerId?.trim();
+            if (!customerId) {
+                throw new BadRequestException('customerId is required');
+            }
+
+            const broker = await this.brokerRepo.findOne({ where: { customerId } });
+            if (!broker) {
+                return {
+                    success: false,
+                    message: 'No broker account is linked to this customer',
+                    broker: null,
+                };
+            }
+
+            const { password: _pw, ...sanitized } = broker;
+            return {
+                success: true,
+                message: 'Broker account found',
+                broker: this.toPlainBroker(sanitized),
+            };
+        } catch (err) {
+            this.logger.error(`Failed to find broker for customer ${dto.customerId}:`, err);
+            throw err;
+        }
+    }
+
     async upgradeCustomerToBroker(dto: UpgradeCustomerToBrokerDto) {
         try {
             if (!dto.customerId || !dto.fullName || !dto.email || !dto.phoneNumber) {
@@ -1018,6 +1164,28 @@ private getEmptyBroker(): any {
                     broker: this.toPlainBroker(sanitized),
                     ...(session || {}),
                 };
+            }
+
+            const normalizedEmailForOtp = dto.email.trim().toLowerCase();
+            const phoneForOtp = dto.phoneNumber.trim();
+            const verified = await this.redis.get(this.upgradeVerifiedKey(dto.customerId.trim()));
+
+            if (!verified) {
+                const submittedOtp = String(dto.otp || '').trim();
+                if (!submittedOtp) {
+                    throw new BadRequestException('A verification code is required to complete the broker upgrade');
+                }
+
+                const emailValid = await this.otpStore.verify('email', normalizedEmailForOtp, submittedOtp);
+                const phoneValid = emailValid
+                    ? false
+                    : await this.otpStore.verify('phone', phoneForOtp, submittedOtp);
+
+                if (!emailValid && !phoneValid) {
+                    throw new BadRequestException('Invalid or expired verification code');
+                }
+            } else {
+                await this.redis.del(this.upgradeVerifiedKey(dto.customerId.trim()));
             }
 
             // Store a canonical email so Google OAuth can link an upgraded
@@ -1177,6 +1345,7 @@ private getEmptyBroker(): any {
                     updatedAt: new Date(),
                 });
 
+                await this.invalidateBrokerCache(broker.brokerCode);
                 this.logger.log(`Free tier subscription activated for broker ${dto.brokerId}, tier ${dto.tier}`);
 
                 return {
@@ -1277,6 +1446,7 @@ private getEmptyBroker(): any {
                 purpose: 'subscription-payment',
             });
 
+            await this.invalidateBrokerCache(broker.brokerCode);
             this.logger.log(`Subscription payment successful for broker ${dto.brokerId}, tier ${dto.tier}`);
 
             return {
@@ -4856,7 +5026,6 @@ private getEmptyBroker(): any {
             const { password: _, ...sanitized } = broker;
             const plainBroker = this.toPlainBroker(sanitized);
             plainBroker.ninImages = Array.isArray(plainBroker.ninImages) ? plainBroker.ninImages : [];
-            plainBroker.subscriptionTier = plainBroker.subscriptionTier + "," + plainBroker.ninImages;
             this.logger.log(`getBrokerById id=${dto.id} ninImages=${plainBroker.ninImages.length}`);
 
             return { broker: plainBroker };

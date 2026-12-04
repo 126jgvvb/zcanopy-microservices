@@ -47,8 +47,32 @@ export class OtpStoreService {
    */
   async generateAndStore(channel: OtpChannel, destination: string): Promise<string> {
     const otp = this.randomOtp();
-    await this.redis.set(this.key(channel, destination), otp, 'EX', this.ttlSeconds);
+    await this.store(channel, destination, otp);
     return otp;
+  }
+
+  /**
+   * Stores an already generated OTP for a destination. Lets a single code be
+   * shared across channels (e.g. the same code sent by both email and SMS).
+   */
+  async store(channel: OtpChannel, destination: string, otp: string): Promise<void> {
+    await this.redis.set(this.key(channel, destination), otp, 'EX', this.ttlSeconds);
+  }
+
+  /**
+   * Checks a submitted OTP without consuming it. Useful when the same code is
+   * validated on one screen and consumed later in the flow.
+   */
+  async matches(channel: OtpChannel, destination: string, submittedOtp: string): Promise<boolean> {
+    if (!submittedOtp) return false;
+    const storedOtp = await this.redis.get(this.key(channel, destination));
+    if (!storedOtp) return false;
+    return storedOtp === String(submittedOtp).trim();
+  }
+
+  /** Deletes a stored OTP for a destination. */
+  async consume(channel: OtpChannel, destination: string): Promise<void> {
+    await this.redis.del(this.key(channel, destination));
   }
 
   /**
@@ -56,15 +80,9 @@ export class OtpStoreService {
    * OTP is deleted so it cannot be reused.
    */
   async verify(channel: OtpChannel, destination: string, submittedOtp: string): Promise<boolean> {
-    if (!submittedOtp) return false;
-
-    const key = this.key(channel, destination);
-    const storedOtp = await this.redis.get(key);
-    if (!storedOtp) return false;
-
-    const isValid = storedOtp === String(submittedOtp).trim();
+    const isValid = await this.matches(channel, destination, submittedOtp);
     if (isValid) {
-      await this.redis.del(key);
+      await this.consume(channel, destination);
     }
     return isValid;
   }

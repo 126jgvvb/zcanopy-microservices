@@ -272,9 +272,9 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'GetFeaturedProperties')
-  async getFeaturedProperties(dto: { limit: number }) {
+  async getFeaturedProperties(dto: { limit: number; deviceId?: string; customerId?: string; listingKind?: string; hasVideoTour?: boolean; personalize?: boolean }) {
     this.logger.log(`Received get-featured-properties request with limit=${dto.limit}`);
-    return this.propertyService.getFeaturedProperties(dto.limit);
+    return this.propertyService.getFeaturedProperties(dto);
   }
 
   @GrpcMethod('PropertyService', 'RecordCustomerSearch')

@@ -54,6 +54,19 @@ service PropertyService {
   rpc UpdateCustomerSearchCustomerId (UpdateCustomerSearchCustomerIdRequest) returns (UpdateCustomerSearchCustomerIdResponse);
   rpc GetCustomerSearchesByCustomerId (GetCustomerSearchesByCustomerIdRequest) returns (GetCustomerSearchesByCustomerIdResponse);
   rpc GetZeroResultSearches (GetZeroResultSearchesRequest) returns (GetZeroResultSearchesResponse);
+  rpc RecordPropertyView (RecordPropertyViewRequest) returns (RecordPropertyViewResponse);
+  rpc GetActivityHistory (GetActivityHistoryRequest) returns (GetActivityHistoryResponse);
+  rpc LinkDeviceToCustomer (LinkDeviceToCustomerRequest) returns (LinkDeviceToCustomerResponse);
+  rpc GetRecommendations (GetRecommendationsRequest) returns (GetRecommendationsResponse);
+  rpc GetAdminRecommendationSettings (GetAdminRecommendationSettingsRequest) returns (RecommendationSettings);
+  rpc UpdateAdminRecommendationSettings (UpdateRecommendationSettingsRequest) returns (RecommendationSettings);
+  rpc ListRecommendationTemplates (ListRecommendationTemplatesRequest) returns (RecommendationTemplatesResponse);
+  rpc SaveRecommendationTemplate (SaveRecommendationTemplateRequest) returns (RecommendationTemplate);
+  rpc DeleteRecommendationTemplate (DeleteRecommendationTemplateRequest) returns (RecommendationActionResponse);
+  rpc SetRecommendationTemplate (SetRecommendationTemplateRequest) returns (RecommendationActionResponse);
+  rpc GetRecommendationProfile (GetRecommendationProfileRequest) returns (RecommendationProfileResponse);
+  rpc GetRecentPropertyViews (GetRecentPropertyViewsRequest) returns (GetRecentPropertyViewsResponse);
+  rpc ListRecommendationProfiles (ListRecommendationProfilesRequest) returns (RecommendationProfilesResponse);
 }
 
 
@@ -67,6 +80,9 @@ message GetSimilarPropertiesRequest {
   string sessionToken = 1;
   string propertyId = 2;
   int32 limit = 3;
+  string deviceId = 4;
+  string customerId = 5;
+  int32 minScore = 6;
 }
 
 message GetSimilarPropertiesResponse {
@@ -146,6 +162,7 @@ message GetPropertiesRequest {
   string id = 13;
   string listingKind = 14;
   bool hasVideoTour = 15;
+  string deviceId = 16;
 }
 
 message GetPropertiesResponse {
@@ -297,6 +314,8 @@ message FindNearbyPropertiesRequest {
   int32 limit = 6;
   string listingKind = 7;
   bool hasVideoTour = 8;
+  string customerId = 9;
+  string deviceId = 10;
 }
 
 message FindNearbyPropertiesResponse {
@@ -392,6 +411,7 @@ message GetCustomerPropertiesRequest {
   string toDate = 16;
   string listingKind = 17;
   bool hasVideoTour = 18;
+  string deviceId = 19;
 }
 
 message GetCustomerPropertiesResponse {
@@ -452,6 +472,8 @@ message CreateCustomerBookingResponse {
 message GetPropertyDetailsForCustomerRequest {
   string customerId = 1;
   string propertyId = 2;
+  string deviceId = 3;
+  string source = 4;
 }
 
 message GetPropertyDetailsForCustomerResponse {
@@ -580,6 +602,11 @@ message DeletePropertiesByBrokerCodeResponse {
 
 message GetFeaturedPropertiesRequest {
   int32 limit = 1;
+  string deviceId = 2;
+  string customerId = 3;
+  string listingKind = 4;
+  bool hasVideoTour = 5;
+  bool personalize = 6;
 }
 
 message GetFeaturedPropertiesResponse {
@@ -686,6 +713,9 @@ message RecordCustomerSearchRequest {
   double maxPrice = 10;
   string subCounty = 11;
   string district = 12;
+  string deviceId = 13;
+  string listingKind = 14;
+  bool hasVideoTour = 15;
 }
 
 message RecordCustomerSearchResponse {
@@ -713,6 +743,9 @@ message CustomerSearch {
   double maxPrice = 12;
   string subCounty = 13;
   string district = 14;
+  string deviceId = 15;
+  string listingKind = 16;
+  bool hasVideoTour = 17;
 }
 
 message GetCustomerSearchesResponse {
@@ -738,6 +771,9 @@ message GetAllCustomerSearchesRequest {
   double lat = 15;
   double lng = 16;
   double radiusKm = 17;
+  string deviceId = 18;
+  string listingKind = 19;
+  bool hasVideoTour = 20;
 }
 
 message GetAllCustomerSearchesResponse {
@@ -881,6 +917,7 @@ message SearchPropertiesRequest {
   double radiusKm = 14;
   string listingKind = 15;
   bool hasVideoTour = 16;
+  string deviceId = 17;
 }
 
 message SearchPropertiesResponse {
@@ -891,6 +928,9 @@ message SearchPropertiesResponse {
 message GetPublicPropertyDetailsRequest {
   string propertyId = 1;
   string brokerCode = 2;
+  string deviceId = 3;
+  string customerId = 4;
+  string source = 5;
 }
 
 message GetPublicPropertyDetailsResponse {
@@ -926,6 +966,8 @@ message GetPublicPropertyDetailsResponse {
 
 message UpdateCustomerSearchCustomerIdRequest {
   string customerId = 1;
+  string deviceId = 2;
+  string sessionToken = 3;
 }
 
 message UpdateCustomerSearchCustomerIdResponse {
@@ -956,3 +998,295 @@ message GetZeroResultSearchesResponse {
 }
 
 
+
+message RecordPropertyViewRequest {
+  string propertyId = 1;
+  string deviceId = 2;
+  string customerId = 3;
+  string source = 4;
+  double lat = 5;
+  double lng = 6;
+  string location = 7;
+  string propertyType = 8;
+  string listingKind = 9;
+  int32 bedrooms = 10;
+  int32 bathrooms = 11;
+  string measurement = 12;
+  double areaSqm = 13;
+  int32 price = 14;
+}
+
+message RecordPropertyViewResponse {
+  bool success = 1;
+  string id = 2;
+}
+
+message GetActivityHistoryRequest {
+  string deviceId = 1;
+  string customerId = 2;
+  int32 limit = 3;
+  string kind = 4;
+}
+
+message ActivityView {
+  string id = 1;
+  string propertyId = 2;
+  string title = 3;
+  string propertyType = 4;
+  string listingKind = 5;
+  string location = 6;
+  string subCounty = 7;
+  string district = 8;
+  double lat = 9;
+  double lng = 10;
+  int32 bedrooms = 11;
+  int32 bathrooms = 12;
+  string measurement = 13;
+  double areaSqm = 14;
+  int32 price = 15;
+  string createdAt = 16;
+  string customerId = 17;
+  string deviceId = 18;
+  string source = 19;
+}
+
+message ActivitySearch {
+  string id = 1;
+  string query = 2;
+  string location = 3;
+  double radius = 4;
+  string propertyType = 5;
+  string listingKind = 6;
+  bool hasVideoTour = 7;
+  string filters = 8;
+  int32 resultCount = 9;
+  double minPrice = 10;
+  double maxPrice = 11;
+  string subCounty = 12;
+  string district = 13;
+  string createdAt = 14;
+}
+
+message GetActivityHistoryResponse {
+  repeated ActivityView views = 1;
+  repeated ActivitySearch searches = 2;
+  int32 total = 3;
+}
+
+message LinkDeviceToCustomerRequest {
+  string deviceId = 1;
+  string customerId = 2;
+  string sessionToken = 3;
+}
+
+message LinkDeviceToCustomerResponse {
+  bool success = 1;
+  int32 updatedSearches = 2;
+  int32 updatedViews = 3;
+}
+
+message LocationPreference {
+  double lat = 1;
+  double lon = 2;
+  double radiusKm = 3;
+  repeated string areas = 4;
+  string district = 5;
+  string city = 6;
+  bool hasBox = 7;
+  double latMin = 8;
+  double latMax = 9;
+  double lonMin = 10;
+  double lonMax = 11;
+  bool hasPoint = 12;
+  bool hasRadius = 13;
+}
+
+message RecommendationWeights {
+  double location = 1;
+  double price = 2;
+  double bedrooms = 3;
+  double propertyType = 4;
+  double bathrooms = 5;
+  double size = 6;
+  double amenities = 7;
+  double textSearch = 8;
+  double personalization = 9;
+}
+
+message GetRecommendationsRequest {
+  string listingType = 1;
+  string currency = 2;
+  repeated string propertyTypes = 3;
+  double budgetMin = 4;
+  double budgetMax = 5;
+  int32 bedrooms = 6;
+  int32 bathrooms = 7;
+  double minSizeSqm = 8;
+  LocationPreference location = 9;
+  repeated string amenities = 10;
+  repeated string mustHaveAmenities = 11;
+  RecommendationWeights weights = 12;
+  int32 minScore = 13;
+  int32 limit = 14;
+  int32 offset = 15;
+  string query = 16;
+  string deviceId = 17;
+  string customerId = 18;
+  bool personalize = 19;
+  bool strictPropertyType = 20;
+  bool strictMinPrice = 21;
+  bool hasBudgetMin = 22;
+  bool hasBudgetMax = 23;
+  bool hasBedrooms = 24;
+  bool hasBathrooms = 25;
+  bool hasMinSizeSqm = 26;
+  bool hasMinScore = 27;
+  bool hasLimit = 28;
+  bool hasOffset = 29;
+  string templateKey = 30;
+}
+
+message RecommendationReason {
+  string code = 1;
+  string tone = 2;
+  string text = 3;
+}
+
+message RecommendationMatch {
+  string listingId = 1;
+  double score = 2;
+  map<string, double> breakdown = 3;
+  repeated RecommendationReason reasons = 4;
+  Property listing = 5;
+}
+
+message RecommendationMeta {
+  int32 candidates = 1;
+  int32 passedHardFilters = 2;
+  int32 returned = 3;
+  int32 minScore = 4;
+}
+
+message GetRecommendationsResponse {
+  repeated RecommendationMatch items = 1;
+  RecommendationMeta meta = 2;
+}
+
+message RecommendationSettings {
+  string weightsJson = 1;
+  int32 minScore = 2;
+  int32 historyLimit = 3;
+  bool enabled = 4;
+}
+
+message GetAdminRecommendationSettingsRequest {}
+
+message UpdateRecommendationSettingsRequest {
+  string weightsJson = 1;
+  int32 minScore = 2;
+  int32 historyLimit = 3;
+  bool enabled = 4;
+}
+
+message ListRecommendationTemplatesRequest {
+  bool activeOnly = 1;
+}
+
+message RecommendationTemplate {
+  string key = 1;
+  string name = 2;
+  string category = 3;
+  string description = 4;
+  bool active = 5;
+  int32 sortOrder = 6;
+  string payloadJson = 7;
+}
+
+message RecommendationTemplatesResponse {
+  repeated RecommendationTemplate templates = 1;
+}
+
+message SaveRecommendationTemplateRequest {
+  string key = 1;
+  string name = 2;
+  string category = 3;
+  string description = 4;
+  bool active = 5;
+  int32 sortOrder = 6;
+  string payloadJson = 7;
+}
+
+message DeleteRecommendationTemplateRequest {
+  string key = 1;
+}
+
+message SetRecommendationTemplateRequest {
+  string deviceId = 1;
+  string customerId = 2;
+  string templateKey = 3;
+  string source = 4;
+}
+
+message RecommendationActionResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message GetRecommendationProfileRequest {
+  string deviceId = 1;
+  string customerId = 2;
+}
+
+message RecommendationProfileResponse {
+  string deviceId = 1;
+  string customerId = 2;
+  string templateKey = 3;
+  bool hasHistory = 4;
+  int32 recentRecords = 5;
+  RecommendationWeights effectiveWeights = 6;
+  int32 minScore = 7;
+  int32 historyLimit = 8;
+}
+
+message GetRecentPropertyViewsRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string deviceId = 3;
+  string customerId = 4;
+  string propertyId = 5;
+  string source = 6;
+}
+
+message GetRecentPropertyViewsResponse {
+  repeated ActivityView views = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message ListRecommendationProfilesRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string deviceId = 3;
+  string customerId = 4;
+  string templateKey = 5;
+  bool linkedOnly = 6;
+}
+
+message RecommendationDeviceProfile {
+  string deviceId = 1;
+  string customerId = 2;
+  string templateKey = 3;
+  string firstSeenAt = 4;
+  string lastSeenAt = 5;
+  string linkedAt = 6;
+  int32 viewCount = 7;
+  int32 searchCount = 8;
+}
+
+message RecommendationProfilesResponse {
+  repeated RecommendationDeviceProfile profiles = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
