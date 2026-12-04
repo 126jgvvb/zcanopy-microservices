@@ -1824,13 +1824,10 @@ private getEmptyBroker(): any {
                 createdAt: data.createdAt,
             });
 
-            this.redisClient.emit('send_property_created_sms', {
-                phoneNumber: broker.phoneNumber,
-                username: broker.username,
-                title: data.title,
-                location: data.location,
-                brokerCode: data.brokerCode,
-            });
+            // Property uploads are routine, high-volume events. The broker
+            // already gets the same confirmation by email and push, so we no
+            // longer send an SMS for each upload. SMS stays reserved for OTPs
+            // and payment/booking notices to keep messaging costs down.
         } catch (err) {
             this.logger.error(`Failed to handle broker property created for ${data.brokerCode}:`, err);
         }
@@ -1867,13 +1864,10 @@ private getEmptyBroker(): any {
                 updatedAt: data.updatedAt,
             });
 
-            this.redisClient.emit('send_property_updated_sms', {
-                phoneNumber: broker.phoneNumber,
-                username: broker.username,
-                title: data.title,
-                location: data.location,
-                brokerCode: data.brokerCode,
-            });
+            // Routine property edits are high-volume. Keep the email and push
+            // confirmation above but skip the SMS so a broker is not charged
+            // (or us billed) for every single edit. Critical payment and
+            // booking messages still go out by SMS.
         } catch (err) {
             this.logger.error(`Failed to handle broker property updated for ${data.brokerCode}:`, err);
         }
@@ -2351,7 +2345,11 @@ private getEmptyBroker(): any {
             if (!existing) {
                 throw new NotFoundException(`Broker with id ${id} not found`);
             }
-            await this.brokerRepo.delete(id);
+            await this.brokerRepo.update(id, {
+                isDeleted: true,
+                deletedAt: new Date(),
+                isActive: false,
+            });
             return { message: `Broker with id ${id} deleted successfully` };
         } catch (err) {
             this.logger.error(`Failed to delete broker ${id}:`, err);
@@ -2666,11 +2664,11 @@ private getEmptyBroker(): any {
             return null;
         }
 
-        let broker = await this.brokerRepo.findOne({ where: { username: value } });
+        let broker = await this.brokerRepo.findOne({ where: { username: value, isDeleted: false } });
         let matchedBy: 'username' | 'brokerCode' = 'username';
 
         if (!broker) {
-            broker = await this.brokerRepo.findOne({ where: { brokerCode: value } });
+            broker = await this.brokerRepo.findOne({ where: { brokerCode: value, isDeleted: false } });
             matchedBy = 'brokerCode';
         }
 
