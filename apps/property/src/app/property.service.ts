@@ -114,6 +114,9 @@ export interface CustomerBookingView {
   reason?: string;
   status?: string;
   location: string;
+  imageUrl?: string;
+  price?: number;
+  listingKind?: string;
   bookingCode?: string;
   escrowEnabled?: boolean;
   escrowDays?: number;
@@ -2897,6 +2900,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
             id: viewer.transactionId || `${property.id}-${viewer.customerPhone}`,
             propertyId: property.id,
             propertyTitle: property.title,
+            imageUrl: property.imageUrl?.[0] || '',
+            price: property.price ?? 0,
+            listingKind: property.listingKind || 'rent',
             customerName: viewer.customerName || 'Unknown',
             customerPhone: viewer.customerPhone,
             customerEmail: viewer.customerEmail,
@@ -2950,6 +2956,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
               id: viewer.transactionId || `${property.id}-${viewer.customerPhone}`,
               propertyId: property.id,
               propertyTitle: property.title,
+              imageUrl: property.imageUrl?.[0] || '',
+              price: property.price ?? 0,
+              listingKind: property.listingKind || 'rent',
               customerName: viewer.customerName || 'Unknown',
               customerPhone: viewer.customerPhone,
               customerEmail: viewer.customerEmail,
@@ -2995,6 +3004,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
               id: viewer.transactionId || `${property.id}-${viewer.customerPhone}`,
               propertyId: property.id,
               propertyTitle: property.title,
+              imageUrl: property.imageUrl?.[0] || '',
+              price: property.price ?? 0,
+              listingKind: property.listingKind || 'rent',
               customerName: viewer.customerName || 'Unknown',
               customerPhone: viewer.customerPhone,
               customerEmail: viewer.customerEmail,
@@ -3049,6 +3061,9 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
               id: viewer.transactionId || `${property.id}-${viewer.customerPhone}`,
               propertyId: property.id,
               propertyTitle: property.title,
+              imageUrl: property.imageUrl?.[0] || '',
+              price: property.price ?? 0,
+              listingKind: property.listingKind || 'rent',
               customerName: viewer.customerName || 'Unknown',
               customerPhone: viewer.customerPhone,
               customerEmail: viewer.customerEmail,

@@ -648,6 +648,9 @@ message CustomerBooking {
   bool fundsReleased = 18;
   bool fundsReversed = 19;
   int32 escrowMinutes = 20;
+  string imageUrl = 21;
+  double price = 22;
+  string listingKind = 23;
 }
 
 message SetBookingEscrowRequest {
