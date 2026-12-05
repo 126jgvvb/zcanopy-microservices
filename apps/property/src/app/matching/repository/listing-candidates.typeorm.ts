@@ -8,6 +8,14 @@ import type { ListingCandidatesRepository } from './listing-candidates.repositor
 import { DEFAULT_RADIUS_KM, KM_PER_DEG, REACH_MULTIPLIER } from '../scoring/constants';
 import { normalizeToken } from '../scoring/type-similarity';
 
+const DEFAULT_CANDIDATE_LIMIT = 1000;
+
+function candidateLimit(): number {
+  const parsed = Number(process.env.MATCH_CANDIDATE_LIMIT ?? DEFAULT_CANDIDATE_LIMIT);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_CANDIDATE_LIMIT;
+  return Math.min(5000, Math.max(100, Math.trunc(parsed)));
+}
+
 @Injectable()
 export class TypeormListingCandidatesRepository implements ListingCandidatesRepository {
   constructor(
@@ -96,7 +104,10 @@ export class TypeormListingCandidatesRepository implements ListingCandidatesRepo
 
     this.applyLocationFilter(qb, pref);
 
-    qb.orderBy('property.createdAt', 'DESC').take(2000);
+    // Candidate pool ceiling. The old hard 2000 forced a wide unindexed sort on
+    // every recommendation call; the cap is now tunable and paired with the
+    // partial index on (isAvailable, showOnLandingPage, createdAt DESC).
+    qb.orderBy('property.createdAt', 'DESC').take(candidateLimit());
 
     const rows = await qb.getMany();
     return rows.map(toListing);

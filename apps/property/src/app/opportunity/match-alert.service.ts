@@ -1,0 +1,394 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Inject } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, MoreThan } from 'typeorm';
+import type { ClientGrpc } from '@nestjs/microservices';
+import { randomUUID } from 'crypto';
+import Redis from 'ioredis';
+import { firstValueFrom, timeout } from 'rxjs';
+import { MatchAlertEntity } from './entity/match-alert.entity';
+import { UserSessionEntity } from '../activity/entity/user-session.entity';
+import { SessionService, type SearchIntent } from '../activity/session.service';
+import { MatchingService } from '../matching/matching.service';
+import { RecommendationSettingsService } from '../matching/settings.service';
+import type { Preference } from '../matching/domain/types';
+
+function identityKey(customerId: string | null, deviceId: string | null): string {
+  if (customerId) return `customer:${customerId}`;
+  return `device:${deviceId || 'anonymous'}`;
+}
+
+function preferenceFromIntent(intent: SearchIntent, session: UserSessionEntity): Preference {
+  const area = (intent.subCounty || intent.area || session.area || '').trim();
+  const district = (intent.district || session.city || '').trim();
+  const listingKind = intent.listingKind === 'sale' || session.templateKey === 'land_buyer' ? 'sale' : 'rent';
+  return {
+    listingType: listingKind,
+    currency: 'UGX',
+    propertyTypes: intent.propertyType ? [intent.propertyType] : undefined,
+    budgetMin: intent.minPrice && intent.minPrice > 0 ? intent.minPrice : undefined,
+    budgetMax: intent.maxPrice && intent.maxPrice > 0 ? intent.maxPrice : undefined,
+    location:
+      area || district
+        ? { radiusKm: intent.radiusKm && intent.radiusKm > 0 ? intent.radiusKm : 3, areas: area ? [area] : undefined, district: district || undefined }
+        : undefined,
+    query: intent.query || undefined,
+    deviceId: session.deviceId,
+    customerId: session.customerId || undefined,
+  };
+}
+
+/**
+ * Turns dropped-off demand into scored property alerts for the customer.
+ *
+ * Two triggers:
+ *  - a session that searched and viewed but never booked (the drop-off sweep)
+ *  - a freshly published listing that fits an outstanding demand (near real time)
+ *
+ * Everything is queued into `match_alerts` and dispatched by the same worker, so
+ * the scoring pass never runs inside a user request and a crash between "decide"
+ * and "send" cannot lose or duplicate an alert.
+ */
+@Injectable()
+export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(MatchAlertService.name);
+  private redis: Redis | null = null;
+
+  constructor(
+    @InjectRepository(MatchAlertEntity)
+    private readonly alertRepo: Repository<MatchAlertEntity>,
+    @InjectRepository(UserSessionEntity)
+    private readonly sessionRepo: Repository<UserSessionEntity>,
+    private readonly sessions: SessionService,
+    private readonly matching: MatchingService,
+    private readonly settings: RecommendationSettingsService,
+    @Inject('CUSTOMER_CLIENT') private readonly customerClient: ClientGrpc,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    this.redis = new Redis({
+      host: process.env.REDIS_HOST || 'localhost',
+      port: Number(process.env.REDIS_PORT) || 6379,
+      password: process.env.REDIS_PASSWORD || undefined,
+      db: Number(process.env.REDIS_DB) || 0,
+      connectTimeout: 10_000,
+      retryStrategy: (times) => Math.min(times * 500, 5000),
+      maxRetriesPerRequest: 5,
+    });
+    this.redis.on('error', (err: Error) => this.logger.warn(`Redis error: ${err.message}`));
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.redis) await this.redis.quit().catch(() => undefined);
+  }
+
+  async listAlerts(opts: {
+    identityKey?: string | null;
+    page?: number;
+    limit?: number;
+  }): Promise<{ alerts: MatchAlertEntity[]; total: number; page: number; limit: number }> {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(opts.limit) || 20));
+    const qb = this.alertRepo.createQueryBuilder('alert').orderBy('alert.createdAt', 'DESC');
+    if (opts.identityKey) qb.andWhere('alert.identityKey = :identityKey', { identityKey: opts.identityKey });
+    const [alerts, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
+    return { alerts, total, page, limit };
+  }
+
+  /** Queue alerts for visitors who stopped before booking. */
+  async enqueueForDroppedSessions(): Promise<{ enqueued: number; scanned: number }> {
+    const { alerts } = await this.settings.getSettings();
+    if (!alerts.customerMatchesEnabled) return { enqueued: 0, scanned: 0 };
+
+    const sessions = await this.sessions.listAbandonedDemand({
+      minIdleMinutes: alerts.dropOffAfterMinutes,
+      maxAgeHours: alerts.demandMaxAgeHours,
+      limit: 60,
+    });
+
+    let enqueued = 0;
+    for (const session of sessions) {
+      try {
+        enqueued += await this.enqueueForSession(session);
+      } catch (err) {
+        this.logger.warn(`Drop-off alert failed session=${session.id}: ${(err as Error).message}`);
+      }
+    }
+
+    if (enqueued) this.logger.log(`Match alerts queued for ${enqueued} dropped sessions (scanned ${sessions.length})`);
+    return { enqueued, scanned: sessions.length };
+  }
+
+  private async enqueueForSession(session: UserSessionEntity): Promise<number> {
+    const { alerts } = await this.settings.getSettings();
+    const customerId = session.customerId || null;
+    const deviceId = session.deviceId || null;
+
+    if (!customerId && !alerts.includeAnonymousDevices) return 0;
+
+    const key = identityKey(customerId, deviceId);
+    if (await this.throttled(key, alerts.alertCooldownMinutes, alerts.maxAlertsPerCustomerPerDay)) return 0;
+
+    const intent = this.sessions.readIntent(session);
+    const excludeIds = await this.sessions.getTouchedPropertyIds({
+      deviceId,
+      customerId,
+      withinDays: alerts.dedupeDays,
+    });
+    excludeIds.push(...(await this.recentlyAlertedPropertyIds(key, alerts.dedupeDays)));
+
+    const pref = preferenceFromIntent(intent, session);
+    const result = await this.matching.recommendEntities(pref, {
+      deviceId,
+      customerId,
+      templateKey: session.templateKey || null,
+      minScore: alerts.matchMinScore,
+      limit: alerts.matchLimitPerAlert + excludeIds.length,
+      personalize: true,
+    });
+
+    const fresh = result.results.filter((item) => !excludeIds.includes(item.entity.id)).slice(0, alerts.matchLimitPerAlert);
+    if (!fresh.length) return 0;
+
+    const rows = fresh.map((item) =>
+      this.alertRepo.create({
+        id: randomUUID(),
+        identityKey: key,
+        customerId,
+        deviceId,
+        sessionId: session.id,
+        searchId: 0,
+        propertyId: item.entity.id,
+        propertyTitle: item.entity.title,
+        imageUrl: firstImage(item.entity.imageUrl),
+        areaLabel: item.entity.subCounty || item.entity.location || item.entity.district || '',
+        score: item.score,
+        reasonText: item.reasons?.[0]?.text || '',
+        intentSummary: describeIntent(intent, session),
+        status: 'pending',
+        nextAttemptAt: new Date(),
+      }),
+    );
+
+    await this.alertRepo.save(rows);
+    return rows.length;
+  }
+
+  /**
+   * A new listing went live: score it against outstanding demand and queue an
+   * alert for each visitor it genuinely fits. Replaces the old crude
+   * substring/price comparison that never reached a device.
+   */
+  async enqueueForNewSupply(propertyId: string): Promise<number> {
+    const { alerts } = await this.settings.getSettings();
+    if (!alerts.customerMatchesEnabled) return 0;
+
+    const since = new Date(Date.now() - alerts.demandMaxAgeHours * 3_600_000);
+    const sessions = await this.sessionRepo.find({
+      where: { converted: false, lastSeenAt: MoreThan(since) },
+      order: { lastSeenAt: 'DESC' },
+      take: 200,
+    });
+
+    let enqueued = 0;
+    for (const session of sessions) {
+      if (!session.customerId && !alerts.includeAnonymousDevices) continue;
+      if (!session.searchCount) continue;
+      try {
+        enqueued += await this.enqueueSupplyForSession(session, propertyId);
+      } catch (err) {
+        this.logger.warn(`Supply alert failed session=${session.id}: ${(err as Error).message}`);
+      }
+    }
+
+    if (enqueued) this.logger.log(`Queued ${enqueued} new-supply match alerts for property=${propertyId}`);
+    return enqueued;
+  }
+
+  private async enqueueSupplyForSession(session: UserSessionEntity, propertyId: string): Promise<number> {
+    const { alerts } = await this.settings.getSettings();
+    const customerId = session.customerId || null;
+    const deviceId = session.deviceId || null;
+    const key = identityKey(customerId, deviceId);
+    if (await this.throttled(key, alerts.alertCooldownMinutes, alerts.maxAlertsPerCustomerPerDay)) return 0;
+
+    const touched = await this.sessions.getTouchedPropertyIds({ deviceId, customerId, withinDays: alerts.dedupeDays });
+    if (touched.includes(propertyId)) return 0;
+    if ((await this.recentlyAlertedPropertyIds(key, alerts.dedupeDays)).includes(propertyId)) return 0;
+
+    const result = await this.matching.recommendEntities(preferenceFromIntent(this.sessions.readIntent(session), session), {
+      deviceId,
+      customerId,
+      templateKey: session.templateKey || null,
+      minScore: alerts.matchMinScore,
+      limit: 12,
+      personalize: false,
+    });
+
+    const hit = result.results.find((item) => item.entity.id === propertyId);
+    if (!hit) return 0;
+
+    await this.alertRepo.save(
+      this.alertRepo.create({
+        id: randomUUID(),
+        identityKey: key,
+        customerId,
+        deviceId,
+        sessionId: session.id,
+        propertyId: hit.entity.id,
+        propertyTitle: hit.entity.title,
+        imageUrl: firstImage(hit.entity.imageUrl),
+        areaLabel: hit.entity.subCounty || hit.entity.location || hit.entity.district || '',
+        score: hit.score,
+        reasonText: hit.reasons?.[0]?.text || 'Just listed near you',
+        intentSummary: describeIntent(this.sessions.readIntent(session), session),
+        status: 'pending',
+        nextAttemptAt: new Date(),
+      }),
+    );
+    return 1;
+  }
+
+  /** Cooldown + daily cap, both derived from the alert ledger itself. */
+  private async throttled(key: string, cooldownMinutes: number, dailyCap: number): Promise<boolean> {
+    const since = new Date(Date.now() - cooldownMinutes * 60_000);
+    const recent = await this.alertRepo.count({ where: { identityKey: key, createdAt: MoreThan(since), status: 'sent' } });
+    if (recent > 0) return true;
+
+    const dayStart = new Date(Date.now() - 86_400_000);
+    const today = await this.alertRepo.count({ where: { identityKey: key, createdAt: MoreThan(dayStart) } });
+    return today >= dailyCap;
+  }
+
+  private async recentlyAlertedPropertyIds(key: string, withinDays: number): Promise<string[]> {
+    const since = new Date(Date.now() - withinDays * 86_400_000);
+    const rows = await this.alertRepo.find({
+      where: { identityKey: key, createdAt: MoreThan(since) },
+      select: { propertyId: true },
+      take: 200,
+    });
+    return rows.map((row) => row.propertyId);
+  }
+
+  /**
+   * Claims a batch with FOR UPDATE SKIP LOCKED so several replicas can drain
+   * the same queue without sending an alert twice.
+   */
+  async dispatchPending(limit = 25): Promise<{ sent: number; failed: number }> {
+    const table = this.alertRepo.metadata.tableName;
+    let claimed: Array<Record<string, unknown>> = [];
+
+    try {
+      claimed = await this.alertRepo.query(
+        `WITH picked AS (
+           SELECT id FROM "${table}"
+           WHERE status = 'pending' AND "nextAttemptAt" <= NOW()
+           ORDER BY "nextAttemptAt" ASC
+           LIMIT $1
+           FOR UPDATE SKIP LOCKED
+         )
+         UPDATE "${table}" a
+         SET status = 'processing', "attemptCount" = a."attemptCount" + 1
+         FROM picked p WHERE a.id = p.id
+         RETURNING a.*`,
+        [Math.max(1, Math.min(100, limit))],
+      );
+    } catch (err) {
+      this.logger.warn(`Match alert claim failed: ${(err as Error).message}`);
+      return { sent: 0, failed: 0 };
+    }
+
+    let sent = 0;
+    let failed = 0;
+
+    for (const raw of claimed) {
+      const alert = raw as unknown as MatchAlertEntity;
+      try {
+        const result = await this.deliver(alert);
+        await this.alertRepo.update(
+          { id: alert.id },
+          {
+            status: result.success ? 'sent' : 'failed',
+            dispatchedAt: result.success ? new Date() : null,
+            lastError: result.success ? '' : result.message,
+            channelResultsJson: JSON.stringify(result.channels ?? {}),
+            nextAttemptAt: new Date(Date.now() + backoffMinutes(Number(alert.attemptCount ?? 1)) * 60_000),
+          },
+        );
+        result.success ? (sent += 1) : (failed += 1);
+      } catch (err) {
+        failed += 1;
+        await this.alertRepo
+          .update(
+            { id: alert.id },
+            {
+              status: Number(alert.attemptCount ?? 0) >= 4 ? 'failed' : 'pending',
+              lastError: (err as Error).message,
+              nextAttemptAt: new Date(Date.now() + backoffMinutes(Number(alert.attemptCount ?? 1)) * 60_000),
+            },
+          )
+          .catch(() => undefined);
+      }
+    }
+
+    if (sent || failed) this.logger.log(`Match alerts dispatched sent=${sent} failed=${failed}`);
+    return { sent, failed };
+  }
+
+  private async deliver(alert: MatchAlertEntity): Promise<{ success: boolean; message: string; channels: Record<string, unknown> }> {
+    const customerService = this.customerClient.getService<any>('CustomerService');
+    const response: any = await firstValueFrom(
+      customerService
+        .DeliverMatchAlert({
+          requestId: alert.id,
+          customerId: alert.customerId || '',
+          deviceId: alert.deviceId || '',
+          title: 'Still looking? These fit your search',
+          body: buildBody(alert),
+          type: 'property_match',
+          dataJson: JSON.stringify({
+            propertyId: alert.propertyId,
+            score: alert.score,
+            reason: alert.reasonText,
+            imageUrl: alert.imageUrl,
+            sessionId: alert.sessionId,
+            alertId: alert.id,
+            deepLink: `zcanopy://property/${alert.propertyId}`,
+          }),
+          imageUrl: alert.imageUrl,
+          propertyId: alert.propertyId,
+          badge: 1,
+        })
+        .pipe(timeout(8000)),
+    );
+
+    return {
+      success: Boolean(response?.success),
+      message: response?.message || 'delivered',
+      channels: { inbox: response?.inbox ?? false, push: response?.push ?? false },
+    };
+  }
+}
+
+function buildBody(alert: MatchAlertEntity): string {
+  const where = alert.areaLabel ? ` in ${alert.areaLabel}` : '';
+  const intent = alert.intentSummary ? ` for ${alert.intentSummary}` : '';
+  return `${alert.propertyTitle}${where} matches what you were looking for${intent}.`;
+}
+
+function describeIntent(intent: SearchIntent, session: UserSessionEntity): string {
+  const parts: string[] = [];
+  if (intent.propertyType) parts.push(intent.propertyType.toLowerCase());
+  const area = intent.subCounty || intent.area || session.area;
+  if (area) parts.push(`near ${area}`);
+  if (intent.maxPrice) parts.push(`under ${Math.round(intent.maxPrice / 1000)}k`);
+  return parts.join(', ');
+}
+
+function firstImage(images: string[] | null | undefined): string {
+  const list = Array.isArray(images) ? images : [];
+  return list.find((item) => typeof item === 'string' && item.trim().length > 0) || '';
+}
+
+function backoffMinutes(attempt: number): number {
+  return Math.min(360, 15 * 2 ** Math.max(0, attempt - 1));
+}

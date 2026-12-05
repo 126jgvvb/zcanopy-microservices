@@ -1,6 +1,7 @@
 import { Controller, Logger } from '@nestjs/common';
 import { GrpcMethod } from '@nestjs/microservices';
 import { CustomerService } from './customer.service';
+import { NotificationInboxService } from './notification-inbox.service';
 import type {
   RegisterCustomerDto,
   LoginCustomerDto,
@@ -37,7 +38,10 @@ import type {
 export class CustomerGrpcController {
   private readonly logger = new Logger(CustomerGrpcController.name);
 
-  constructor(private readonly customerService: CustomerService) {}
+  constructor(
+    private readonly customerService: CustomerService,
+    private readonly inbox: NotificationInboxService,
+  ) {}
 
   @GrpcMethod('CustomerService', 'RegisterCustomer')
   async registerCustomer(dto: RegisterCustomerDto) {
@@ -213,5 +217,82 @@ export class CustomerGrpcController {
   async createNotification(dto: CreateNotificationDto) {
     this.logger.log(`gRPC CreateNotification for customer=${dto.customerId}`);
     return this.customerService.createNotification(dto);
+  }
+
+  @GrpcMethod('CustomerService', 'GetNotificationInbox')
+  async getInbox(dto: { customerId?: string; deviceId?: string; page?: number; limit?: number }) {
+    return this.inbox.list(
+      { customerId: dto.customerId, deviceId: dto.deviceId },
+      dto.page,
+      dto.limit,
+    );
+  }
+
+  @GrpcMethod('CustomerService', 'GetUnreadNotificationCount')
+  async getUnreadCount(dto: { customerId?: string; deviceId?: string }) {
+    const count = await this.inbox.unreadCount({ customerId: dto.customerId, deviceId: dto.deviceId });
+    return { unreadCount: count };
+  }
+
+  @GrpcMethod('CustomerService', 'MarkNotificationsRead')
+  async markRead(dto: { customerId?: string; deviceId?: string; idsJson?: string; all?: boolean }) {
+    let ids: string[] = [];
+    if (dto.idsJson) {
+      try {
+        const parsed = JSON.parse(dto.idsJson) as unknown;
+        ids = Array.isArray(parsed) ? parsed.map((id) => String(id)) : [];
+      } catch {
+        ids = [];
+      }
+    }
+    const result = await this.inbox.markRead({ customerId: dto.customerId, deviceId: dto.deviceId }, { ids, all: dto.all });
+    return { success: true, updated: result.updated };
+  }
+
+  @GrpcMethod('CustomerService', 'SaveCustomerPushToken')
+  async savePushToken(dto: { token?: string; deviceId?: string; customerId?: string; platform?: string }) {
+    this.logger.log(`gRPC SaveCustomerPushToken device=${dto.deviceId} customer=${dto.customerId}`);
+    return this.inbox.saveToken({
+      token: dto.token || '',
+      deviceId: dto.deviceId,
+      customerId: dto.customerId,
+      platform: dto.platform,
+    });
+  }
+
+  @GrpcMethod('CustomerService', 'DeactivatePushTokens')
+  async deactivatePushTokens(dto: { tokensJson?: string; reason?: string }) {
+    let tokens: string[] = [];
+    try {
+      const parsed = JSON.parse(dto.tokensJson || '[]') as unknown;
+      tokens = Array.isArray(parsed) ? parsed.map((token) => String(token)) : [];
+    } catch {
+      tokens = [];
+    }
+    const affected = await this.inbox.deactivateTokens(tokens, dto.reason || 'invalid');
+    return { success: true, deactivated: affected };
+  }
+
+  @GrpcMethod('CustomerService', 'ClaimDeviceNotifications')
+  async claimDeviceNotifications(dto: { deviceId?: string; customerId?: string }) {
+    const updated = await this.inbox.claimDeviceRows(dto.deviceId || '', dto.customerId || '');
+    return { success: true, claimed: updated };
+  }
+
+  /** Called by the property service's match-alert worker. */
+  @GrpcMethod('CustomerService', 'DeliverMatchAlert')
+  async deliverMatchAlert(dto: {
+    requestId?: string;
+    customerId?: string;
+    deviceId?: string;
+    title?: string;
+    body?: string;
+    type?: string;
+    dataJson?: string;
+    imageUrl?: string;
+    propertyId?: string;
+    badge?: number;
+  }) {
+    return this.inbox.deliverMatchAlert(dto as any);
   }
 }

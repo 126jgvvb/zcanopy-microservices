@@ -31,6 +31,13 @@ service CustomerService {
   rpc VerifyForgotPasswordOtp (VerifyForgotPasswordOtpRequest) returns (VerifyForgotPasswordOtpResponse);
   rpc ResetCustomerPassword (ResetCustomerPasswordRequest) returns (ResetCustomerPasswordResponse);
   rpc CreateNotification (CreateNotificationRequest) returns (CreateNotificationResponse);
+  rpc GetNotificationInbox (GetNotificationInboxRequest) returns (GetNotificationInboxResponse);
+  rpc GetUnreadNotificationCount (GetUnreadNotificationCountRequest) returns (GetUnreadNotificationCountResponse);
+  rpc MarkNotificationsRead (MarkNotificationsReadRequest) returns (MarkNotificationsReadResponse);
+  rpc SaveCustomerPushToken (SaveCustomerPushTokenRequest) returns (SaveCustomerPushTokenResponse);
+  rpc DeactivatePushTokens (DeactivatePushTokensRequest) returns (DeactivatePushTokensResponse);
+  rpc ClaimDeviceNotifications (ClaimDeviceNotificationsRequest) returns (ClaimDeviceNotificationsResponse);
+  rpc DeliverMatchAlert (DeliverMatchAlertRequest) returns (DeliverMatchAlertResponse);
 }
 
 message RegisterCustomerRequest {
@@ -461,9 +468,112 @@ message CreateNotificationRequest {
   string body = 3;
   string type = 4;
   string dataJson = 5;
+  string deviceId = 6;
 }
 
 message CreateNotificationResponse {
   bool success = 1;
   string message = 2;
+}
+
+/* ============ Device scoped inbox + push registrations ============ */
+
+message NotificationPayload {
+  string id = 1;
+  string title = 2;
+  string body = 3;
+  string type = 4;
+  bool isRead = 5;
+  string createdAt = 6;
+  string readAt = 7;
+  string dataJson = 8;
+  string propertyId = 9;
+  string imageUrl = 10;
+  string deepLink = 11;
+}
+
+message GetNotificationInboxRequest {
+  string customerId = 1;
+  string deviceId = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message GetNotificationInboxResponse {
+  repeated NotificationPayload notifications = 1;
+  int32 total = 2;
+  int32 unreadCount = 3;
+}
+
+message GetUnreadNotificationCountRequest {
+  string customerId = 1;
+  string deviceId = 2;
+}
+
+message GetUnreadNotificationCountResponse {
+  int32 unreadCount = 1;
+}
+
+message MarkNotificationsReadRequest {
+  string customerId = 1;
+  string deviceId = 2;
+  string idsJson = 3;
+  bool all = 4;
+}
+
+message MarkNotificationsReadResponse {
+  bool success = 1;
+  int32 updated = 2;
+}
+
+message SaveCustomerPushTokenRequest {
+  string token = 1;
+  string deviceId = 2;
+  string customerId = 3;
+  string platform = 4;
+}
+
+message SaveCustomerPushTokenResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message DeactivatePushTokensRequest {
+  string tokensJson = 1;
+  string reason = 2;
+}
+
+message DeactivatePushTokensResponse {
+  bool success = 1;
+  int32 deactivated = 2;
+}
+
+message ClaimDeviceNotificationsRequest {
+  string deviceId = 1;
+  string customerId = 2;
+}
+
+message ClaimDeviceNotificationsResponse {
+  bool success = 1;
+  int32 claimed = 2;
+}
+
+message DeliverMatchAlertRequest {
+  string requestId = 1;
+  string customerId = 2;
+  string deviceId = 3;
+  string title = 4;
+  string body = 5;
+  string type = 6;
+  string dataJson = 7;
+  string imageUrl = 8;
+  string propertyId = 9;
+  int32 badge = 10;
+}
+
+message DeliverMatchAlertResponse {
+  bool success = 1;
+  bool inbox = 2;
+  bool push = 4;
+  string message = 3;
 }

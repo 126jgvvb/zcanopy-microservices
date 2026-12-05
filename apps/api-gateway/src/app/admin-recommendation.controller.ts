@@ -19,9 +19,80 @@ export class AdminRecommendationController {
 
   @Put('settings')
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Update recommendation weights, minimum score and history limit' })
+  @ApiOperation({ summary: 'Update recommendation weights, minimum score, history limit and alert thresholds' })
   async updateSettings(@Body() body: any) {
-    return this.proxyService.forwardToProperty('UpdateAdminRecommendationSettings', body ?? {});
+    const payload = { ...(body ?? {}) };
+    // Accept either an `alerts` object or a pre-serialised alertsJson string.
+    if (payload.alerts && typeof payload.alerts === 'object') {
+      payload.alertsJson = JSON.stringify(payload.alerts);
+      delete payload.alerts;
+    }
+    return this.proxyService.forwardToProperty('UpdateAdminRecommendationSettings', payload);
+  }
+
+  @Get('demand-gaps')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Unmet demand aggregated from scored searches' })
+  async demandGaps(@Query() query: any) {
+    return this.proxyService.forwardToProperty('GetDemandGaps', {
+      page: Number(query.page) || 1,
+      limit: Math.min(Number(query.limit) || 20, 100),
+      status: query.status || '',
+      severity: query.severity || '',
+    });
+  }
+
+  @Get('opportunity-alerts')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Broker demand alerts already dispatched or queued' })
+  async opportunityAlerts(@Query() query: any) {
+    return this.proxyService.forwardToProperty('GetOpportunityAlerts', {
+      page: Number(query.page) || 1,
+      limit: Math.min(Number(query.limit) || 20, 100),
+      brokerCode: query.brokerCode || '',
+    });
+  }
+
+  @Get('match-alerts')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Customer match alerts queue and audit log' })
+  async matchAlerts(@Query() query: any) {
+    return this.proxyService.forwardToProperty('GetMatchAlerts', {
+      identityKey: query.identityKey || '',
+      page: Number(query.page) || 1,
+      limit: Math.min(Number(query.limit) || 20, 100),
+    });
+  }
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Browsing sessions with the funnel stage each one reached' })
+  async sessions(@Query() query: any) {
+    return this.proxyService.forwardToProperty('ListUserSessions', {
+      page: Number(query.page) || 1,
+      limit: Math.min(Number(query.limit) || 20, 100),
+      deviceId: query.deviceId || '',
+      customerId: query.customerId || '',
+      stage: query.stage || '',
+      hasConverted: query.converted === 'true' || query.converted === true,
+      converted: query.converted === 'true' || query.converted === true,
+    });
+  }
+
+  @Get('funnel-summary')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Search -> view -> book funnel conversion counts' })
+  async funnelSummary(@Query() query: any) {
+    return this.proxyService.forwardToProperty('GetFunnelSummary', {
+      withinDays: Math.min(Number(query.withinDays) || 30, 180),
+    });
+  }
+
+  @Post('run-pipeline')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Run the score audit / demand gap / alert pipeline now' })
+  async runPipeline(@Body() body: any) {
+    return this.proxyService.forwardToProperty('RunOpportunityPipeline', { stage: body?.stage || '' });
   }
 
   @Get('templates')

@@ -67,6 +67,16 @@ service PropertyService {
   rpc GetRecommendationProfile (GetRecommendationProfileRequest) returns (RecommendationProfileResponse);
   rpc GetRecentPropertyViews (GetRecentPropertyViewsRequest) returns (GetRecentPropertyViewsResponse);
   rpc ListRecommendationProfiles (ListRecommendationProfilesRequest) returns (RecommendationProfilesResponse);
+  rpc RecordFunnelEvents (RecordFunnelEventsRequest) returns (RecordFunnelEventsResponse);
+  rpc MarkSessionConverted (MarkSessionConvertedRequest) returns (MarkSessionConvertedResponse);
+  rpc GetSessionFunnel (GetSessionFunnelRequest) returns (GetSessionFunnelResponse);
+  rpc ListUserSessions (ListUserSessionsRequest) returns (ListUserSessionsResponse);
+  rpc GetFunnelSummary (GetFunnelSummaryRequest) returns (GetFunnelSummaryResponse);
+  rpc GetDemandGaps (GetDemandGapsRequest) returns (GetDemandGapsResponse);
+  rpc GetOpportunityAlerts (GetOpportunityAlertsRequest) returns (GetOpportunityAlertsResponse);
+  rpc GetBrokerDemandOpportunities (GetBrokerOpportunitiesRequest) returns (GetOpportunityAlertsResponse);
+  rpc GetMatchAlerts (GetMatchAlertsRequest) returns (GetMatchAlertsResponse);
+  rpc RunOpportunityPipeline (RunOpportunityPipelineRequest) returns (RunOpportunityPipelineResponse);
 }
 
 
@@ -459,6 +469,9 @@ message CreateCustomerBookingRequest {
   double amount = 7;
   string reason = 8;
   string status = 9;
+  // Closes the browsing funnel: without the device id a booking cannot be
+  // attributed to the anonymous searches and views that led to it.
+  string deviceId = 10;
 }
 
 message CreateCustomerBookingResponse {
@@ -1080,6 +1093,7 @@ message LinkDeviceToCustomerResponse {
   bool success = 1;
   int32 updatedSearches = 2;
   int32 updatedViews = 3;
+  int32 updatedSessions = 4;
 }
 
 message LocationPreference {
@@ -1174,6 +1188,7 @@ message RecommendationSettings {
   int32 minScore = 2;
   int32 historyLimit = 3;
   bool enabled = 4;
+  string alertsJson = 5;
 }
 
 message GetAdminRecommendationSettingsRequest {}
@@ -1183,6 +1198,7 @@ message UpdateRecommendationSettingsRequest {
   int32 minScore = 2;
   int32 historyLimit = 3;
   bool enabled = 4;
+  string alertsJson = 5;
 }
 
 message ListRecommendationTemplatesRequest {
@@ -1286,4 +1302,235 @@ message RecommendationProfilesResponse {
   int32 total = 2;
   int32 page = 3;
   int32 limit = 4;
+}
+
+/* ================= Session funnel & opportunity alerts ================= */
+
+message FunnelEvent {
+  string stage = 1;
+  string propertyId = 2;
+  int32 searchId = 3;
+  double score = 4;
+  int32 rank = 5;
+  string metadataJson = 6;
+}
+
+message RecordFunnelEventsRequest {
+  string deviceId = 1;
+  string customerId = 2;
+  string sessionToken = 3;
+  string city = 4;
+  string area = 5;
+  string templateKey = 6;
+  string intentJson = 7;
+  string eventsJson = 8;
+}
+
+message RecordFunnelEventsResponse {
+  bool success = 1;
+  string sessionId = 2;
+  int32 recorded = 3;
+  string stageReached = 4;
+}
+
+message MarkSessionConvertedRequest {
+  string deviceId = 1;
+  string customerId = 2;
+  string propertyId = 3;
+}
+
+message MarkSessionConvertedResponse {
+  bool success = 1;
+  string sessionId = 2;
+}
+
+message FunnelEventEntry {
+  string id = 1;
+  string stage = 2;
+  string propertyId = 3;
+  int32 searchId = 4;
+  double score = 5;
+  int32 rank = 6;
+  string metadataJson = 7;
+  string createdAt = 8;
+}
+
+message UserSessionEntry {
+  string id = 1;
+  string deviceId = 2;
+  string customerId = 3;
+  string templateKey = 4;
+  string city = 5;
+  string area = 6;
+  string stageReached = 7;
+  int32 searchCount = 8;
+  int32 clickCount = 9;
+  int32 viewCount = 10;
+  int32 contactCount = 11;
+  bool converted = 12;
+  string bookingPropertyId = 13;
+  string intentJson = 14;
+  string startedAt = 15;
+  string lastSeenAt = 16;
+  string endedAt = 17;
+}
+
+message GetSessionFunnelRequest {
+  string sessionId = 1;
+}
+
+message GetSessionFunnelResponse {
+  UserSessionEntry session = 1;
+  repeated FunnelEventEntry events = 2;
+}
+
+message ListUserSessionsRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string deviceId = 3;
+  string customerId = 4;
+  string stage = 5;
+  bool hasConverted = 6;
+  bool converted = 7;
+}
+
+message ListUserSessionsResponse {
+  repeated UserSessionEntry sessions = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message GetFunnelSummaryRequest {
+  int32 withinDays = 1;
+}
+
+message FunnelStageCount {
+  string stage = 1;
+  int32 sessions = 2;
+}
+
+message GetFunnelSummaryResponse {
+  int32 withinDays = 1;
+  repeated FunnelStageCount stages = 2;
+}
+
+message DemandGapEntry {
+  int32 id = 1;
+  string areaKey = 2;
+  string areaLabel = 3;
+  string subCounty = 4;
+  string district = 5;
+  string city = 6;
+  string propertyType = 7;
+  string listingKind = 8;
+  int32 minPrice = 9;
+  int32 maxPrice = 10;
+  string severity = 11;
+  int32 searchCount = 12;
+  int32 deviceCount = 13;
+  int32 sessionCount = 14;
+  double bestScore = 15;
+  double medianScore = 16;
+  double weakRatio = 17;
+  double demandScore = 18;
+  string sampleQuery = 19;
+  string status = 20;
+  int32 alertCount = 21;
+  int32 notifiedBrokerCount = 22;
+  string firstSeenAt = 23;
+  string lastSeenAt = 24;
+  string alertedAt = 25;
+  string updatedAt = 26;
+}
+
+message GetDemandGapsRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string status = 3;
+  string severity = 4;
+}
+
+message GetDemandGapsResponse {
+  repeated DemandGapEntry gaps = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message OpportunityAlertEntry {
+  string id = 1;
+  int32 demandGapId = 2;
+  string brokerCode = 3;
+  string brokerName = 4;
+  string severity = 5;
+  string areaLabel = 6;
+  string propertyType = 7;
+  string listingKind = 8;
+  int32 demandCount = 9;
+  int32 matchingInventoryCount = 10;
+  double fitScore = 11;
+  double brokerRating = 12;
+  string payloadJson = 13;
+  string status = 14;
+  int32 attemptCount = 15;
+  string lastError = 16;
+  string createdAt = 17;
+  string dispatchedAt = 18;
+}
+
+message GetOpportunityAlertsRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string brokerCode = 3;
+}
+
+message GetOpportunityAlertsResponse {
+  repeated OpportunityAlertEntry alerts = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message GetBrokerOpportunitiesRequest {
+  string brokerCode = 1;
+  int32 limit = 2;
+}
+
+message MatchAlertEntry {
+  string id = 1;
+  string identityKey = 2;
+  string propertyId = 3;
+  string propertyTitle = 4;
+  string imageUrl = 5;
+  string areaLabel = 6;
+  double score = 7;
+  string reasonText = 8;
+  string status = 9;
+  int32 attemptCount = 10;
+  string lastError = 11;
+  string createdAt = 12;
+  string dispatchedAt = 13;
+}
+
+message GetMatchAlertsRequest {
+  string identityKey = 1;
+  int32 page = 2;
+  int32 limit = 3;
+}
+
+message GetMatchAlertsResponse {
+  repeated MatchAlertEntry alerts = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message RunOpportunityPipelineRequest {
+  string stage = 1;
+}
+
+message RunOpportunityPipelineResponse {
+  bool success = 1;
+  string summaryJson = 2;
 }

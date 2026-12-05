@@ -338,3 +338,82 @@ export function adminWithdrawalOtpEmailHtml(payload: { otp: string; username?: s
 
   return baseTemplate('ZCanopy withdrawal verification', body);
 }
+
+/**
+ * Demand opportunity alert sent to a broker.
+ *
+ * The payload is aggregate by construction: counts, price bands and areas only.
+ * No searcher name, phone, email or device id is ever included — see
+ * `assertNoPii` in the property service's OpportunityAlertService.
+ */
+export interface DemandOpportunityPayload {
+  opportunity?: {
+    area?: string;
+    subCounty?: string;
+    district?: string;
+    propertyType?: string;
+    listingKind?: string;
+    priceBand?: { min?: number | null; max?: number | null };
+  };
+  demand?: {
+    searches?: number;
+    distinctSearchers?: number;
+    windowDays?: number;
+  };
+  results?: {
+    bestScore?: number;
+    weakRatio?: number;
+  };
+  yourFit?: {
+    categorySimilarity?: number;
+    priceBandMatch?: number;
+    avgRating?: number | null;
+    activeListings?: number;
+  };
+  severity?: 'hard' | 'soft';
+}
+
+function formatPrice(value?: number | null): string {
+  if (!value) return '';
+  return `UGX ${Math.round(value / 1000).toLocaleString()}k`;
+}
+
+export function demandOpportunityEmailHtml(payload: { username?: string; data?: DemandOpportunityPayload }): string {
+  const title = payload.username ? `Hi ${payload.username},` : 'Hello,';
+  const data = payload.data || {};
+  const opportunity = data.opportunity || {};
+  const demand = data.demand || {};
+  const results = data.results || {};
+  const fit = data.yourFit || {};
+
+  const kind = opportunity.listingKind === 'sale' ? 'to buy' : 'to rent';
+  const category = opportunity.propertyType || 'properties';
+  const area = opportunity.area || opportunity.district || 'your area';
+  const band = [formatPrice(opportunity.priceBand?.min), formatPrice(opportunity.priceBand?.max)].filter(Boolean).join(' – ');
+  const headline =
+    data.severity === 'hard'
+      ? 'searchers found no listing that fit, so this demand is currently unserved'
+      : 'most listings shown to them scored poorly against what they asked for';
+
+  const body = `
+    <div class="title">New demand you could serve in ${area}</div>
+    <div class="text">${title} ZCanopy detected repeat searches for <span class="label">${category}</span> ${kind} in <span class="label">${area}</span>${band ? ` around <span class="label">${band}</span>` : ''} — and ${headline}.</div>
+    <div class="info-box">
+      <div><span class="label">Distinct seekers:</span> ${Number(demand.distinctSearchers ?? 0).toLocaleString()}</div>
+      <div><span class="label">Searches:</span> ${Number(demand.searches ?? 0).toLocaleString()} in the last ${Number(demand.windowDays ?? 7)} days</div>
+      <div><span class="label">Best result shown:</span> ${Number(results.bestScore ?? 0).toFixed(0)}/100 match score</div>
+      ${typeof results.weakRatio === 'number' ? `<div><span class="label">Weak results:</span> ${Math.round(results.weakRatio * 100)}%</div>` : ''}
+    </div>
+    <div class="text">Your portfolio is a strong fit for this request:</div>
+    <div class="info-box">
+      <div><span class="label">Category match:</span> ${Math.round(Number(fit.categorySimilarity ?? 0) * 100)}%</div>
+      <div><span class="label">Price band match:</span> ${Math.round(Number(fit.priceBandMatch ?? 0) * 100)}%</div>
+      <div><span class="label">Active listings in area:</span> ${Number(fit.activeListings ?? 0)}</div>
+      ${fit.avgRating ? `<div><span class="label">Average rating:</span> ${Number(fit.avgRating).toFixed(1)}/5</div>` : ''}
+    </div>
+    <div class="text">If you have anything available that fits, list it now — these searchers are still looking. Open <strong>ZCanopy Broker → Demand opportunities</strong> for the full list.</div>
+    <div class="text" style="font-size:13px;color:${MUTED}">In line with our privacy policy, this alert only reports aggregate search volume. No searcher name, phone number or account detail is shared.</div>
+  `;
+
+  return baseTemplate('Demand opportunity on ZCanopy', body);
+}

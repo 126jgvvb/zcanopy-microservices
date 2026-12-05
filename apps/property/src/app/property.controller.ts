@@ -166,9 +166,9 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'CreateCustomerBooking')
-  async createCustomerBooking(dto: { customerId: string; propertyId: string; customerName: string; customerPhone: string; customerEmail?: string; date: string; amount: number; reason?: string; status?: string }) {
+  async createCustomerBooking(dto: { customerId: string; propertyId: string; customerName: string; customerPhone: string; customerEmail?: string; date: string; amount: number; reason?: string; status?: string; deviceId?: string }) {
     this.logger.log(`Received create-customer-booking request for customer ${dto.customerId}`);
-    return this.propertyService.createCustomerBooking(dto);
+    return this.propertyService.createCustomerBooking({ ...dto, deviceId: dto.deviceId || null });
   }
 
   @GrpcMethod('PropertyService', 'GetPropertyDetailsForCustomer')

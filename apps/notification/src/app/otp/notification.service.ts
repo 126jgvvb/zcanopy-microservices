@@ -28,6 +28,8 @@ import {
   propertyUpdatedEmailHtml,
   propertyDeletedEmailHtml,
   adminWithdrawalOtpEmailHtml,
+  demandOpportunityEmailHtml,
+  type DemandOpportunityPayload,
 } from './email-templates';
 
 export interface PaymentNotificationPayload {
@@ -179,6 +181,18 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       }
     });
 
+    this.subscriber.subscribe('send_fcm_notification', (err) => {
+      if (err) {
+        console.error('Failed to subscribe to send_fcm_notification', err);
+      }
+    });
+
+    this.subscriber.subscribe('send_broker_demand_email', (err) => {
+      if (err) {
+        console.error('Failed to subscribe to send_broker_demand_email', err);
+      }
+    });
+
     this.subscriber.subscribe('send_broker_fcm_notification', (err) => {
       if (err) {
         console.error('Failed to subscribe to send_broker_fcm_notification', err);
@@ -255,6 +269,22 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           await this.sendBrokerBookingCreatedSms(data as any);
         } catch (error) {
           this.logger.error(`Failed to handle send_broker_booking_created_sms: ${(error as Error).message}`);
+        }
+      } else if (channel === 'send_fcm_notification') {
+        try {
+          const raw = JSON.parse(message);
+          const data = raw.data || raw;
+          await this.sendCustomerPush(data);
+        } catch (error) {
+          this.logger.error(`Failed to handle send_fcm_notification: ${(error as Error).message}`);
+        }
+      } else if (channel === 'send_broker_demand_email') {
+        try {
+          const raw = JSON.parse(message);
+          const data = raw.data || raw;
+          await this.sendBrokerDemandEmail(data);
+        } catch (error) {
+          this.logger.error(`Failed to handle send_broker_demand_email: ${(error as Error).message}`);
         }
       } else if (channel === 'send_broker_fcm_notification') {
         try {
@@ -868,70 +898,233 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Aggregate demand alert to a broker. Email only plus the existing FCM path —
+   * deliberately no SMS, because these are low-urgency and SMS is billed.
+   */
+  async sendBrokerDemandEmail(payload: {
+    brokerCode?: string;
+    email?: string;
+    username?: string;
+    subject?: string;
+    payload?: DemandOpportunityPayload;
+  }) {
+    const email = String(payload.email || '').trim();
+    if (!email) {
+      this.logger.warn('send_broker_demand_email skipped: no email');
+      return { success: false, message: 'Missing email' };
+    }
+
+    const subject = payload.subject || 'New demand you could serve';
+    const body = demandOpportunityEmailHtml({ username: payload.username, data: payload.payload });
+    const result = await this.dispatchEmail(email, subject, body);
+    await this.saveNotification({
+      type: 'demand_opportunity',
+      channel: 'email',
+      title: subject,
+      // A plain summary is stored rather than the HTML so the broker inbox can
+      // render the row without markup.
+      content: `Demand alert: ${payload.payload?.opportunity?.propertyType ?? 'properties'} in ${payload.payload?.opportunity?.area ?? 'your area'} (${payload.payload?.demand?.distinctSearchers ?? 0} seekers)`,
+      recipient: email,
+      result,
+      brokerCode: payload.brokerCode,
+    });
+    this.logger.log(`Demand opportunity email to broker ${payload.brokerCode} -> ${result.success ? 'sent' : 'failed'}`);
+    return result;
+  }
+
+  /**
+   * FCM fan-out shared by the broker and customer paths.
+   *
+   * Changes from the original single-token loop:
+   *  - `sendEachForMulticast` in batches of 500 instead of one HTTP round trip
+   *    per token, so a broker with many devices (or a demand alert to hundreds)
+   *    does not hold an event-loop slot for minutes
+   *  - the property image rides along (Android notification image, iOS
+   *    mutable-content) so the tray shows a thumbnail
+   *  - real unread badge instead of a hardcoded 1
+   *  - tokens FCM reports as Unregistered/Invalid are published back so the
+   *    owning service deactivates them rather than being retried forever
+   */
+  private async ensureFirebaseApp(): Promise<void> {
+    if (admin.apps.length > 0) return;
+    const projectId = process.env.FIREBASE_PROJECT_ID;
+    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+    const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n');
+    if (!projectId || !clientEmail || !privateKey) {
+      throw new Error('Firebase service account is not configured (FIREBASE_PROJECT_ID/CLIENT_EMAIL/PRIVATE_KEY)');
+    }
+    admin.initializeApp({ credential: admin.credential.cert({ projectId, clientEmail, privateKey }) });
+  }
+
+  private async dispatchPush(input: {
+    tokens: string[];
+    title: string;
+    body: string;
+    data?: Record<string, string>;
+    imageUrl?: string;
+    badge?: number;
+    channelId?: string;
+    clickAction?: string;
+  }): Promise<{ sent: number; failed: number; invalid: string[]; errors: string[] }> {
+    await this.ensureFirebaseApp();
+    const tokens = [...new Set((input.tokens || []).filter((token) => token && token.trim().length > 0))];
+    const summary = { sent: 0, failed: 0, invalid: [] as string[], errors: [] as string[] };
+    if (!tokens.length) return summary;
+
+    const data = Object.fromEntries(
+      Object.entries(input.data || {}).map(([key, value]) => [key, String(value ?? '')]),
+    );
+
+    for (let index = 0; index < tokens.length; index += 500) {
+      const chunk = tokens.slice(index, index + 500);
+      const message: admin.messaging.MulticastMessage = {
+        tokens: chunk,
+        notification: { title: input.title, body: input.body, imageUrl: input.imageUrl || undefined },
+        data,
+        android: {
+          priority: 'high',
+          notification: {
+            channelId: input.channelId || 'zcanopy_channel',
+            priority: 'high',
+            imageUrl: input.imageUrl || undefined,
+            clickAction: input.clickAction || undefined,
+          },
+        },
+        apns: {
+          headers: { 'apns-mutable-content': '1' },
+          payload: {
+            aps: {
+              sound: 'default',
+              badge: Number(input.badge ?? 1),
+              ...(input.imageUrl ? { 'mutable-content': 1 } : {}),
+            },
+          },
+        },
+      };
+
+      const messaging = admin.messaging();
+      let response: Awaited<ReturnType<typeof messaging.sendEachForMulticast>>;
+      try {
+        response = await messaging.sendEachForMulticast(message);
+      } catch (err) {
+        this.logger.error(`Multicast push failed for ${chunk.length} tokens: ${(err as Error).message}`);
+        summary.failed += chunk.length;
+        summary.errors.push((err as Error).message);
+        continue;
+      }
+
+      summary.sent += response.successCount;
+      response.responses.forEach((entry, i) => {
+        if (entry.success) return;
+        summary.failed += 1;
+        const code = entry.error?.code || '';
+        if (code.includes('UNREGISTERED') || code.includes('INVALID_ARGUMENT')) {
+          summary.invalid.push(chunk[i]);
+        }
+        summary.errors.push(`${code}: ${entry.error?.message ?? 'unknown'}`);
+      });
+    }
+
+    if (summary.invalid.length) {
+      this.redis.publish(
+        'fcm_tokens_invalid',
+        JSON.stringify({ tokens: summary.invalid, reason: 'fcm unregistered/invalid', timestamp: new Date().toISOString() }),
+      );
+      this.logger.warn(`Deactivating ${summary.invalid.length} stale FCM token(s)`);
+    }
+
+    return summary;
+  }
+
   async sendFcmNotification(brokerCode: string, title: string, body: string, data?: Record<string, string>, tokens?: string[]) {
     if (!brokerCode || !title || !body) {
       this.logger.warn('Missing required fields for FCM notification');
       return { success: false, message: 'Missing required fields' };
     }
 
+    const validTokens = (tokens || []).filter((token) => token && token.trim().length > 0);
+    if (!validTokens.length) {
+      this.logger.warn(`No active FCM tokens found for broker ${brokerCode}`);
+      await this.saveNotification({ type: 'fcm', channel: 'fcm', title, content: body, recipient: brokerCode, result: { success: false, error: 'No active FCM tokens' }, brokerCode });
+      return { success: false, message: 'No active FCM tokens' };
+    }
+
     try {
-      if (admin.apps.length === 0) {
-        const credential = admin.credential.cert({
-          projectId: process.env.FIREBASE_PROJECT_ID,
-          clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-          privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-        });
-        admin.initializeApp({ credential });
-      }
-
-      const validTokens = (tokens || []).filter(t => t && t.trim().length > 0);
-
-      if (validTokens.length === 0) {
-        this.logger.warn(`No active FCM tokens found for broker ${brokerCode}`);
-        await this.saveNotification({ type: 'fcm', channel: 'fcm', title, content: body, recipient: brokerCode, result: { success: false, error: 'No active FCM tokens' }, brokerCode });
-        return { success: false, message: 'No active FCM tokens' };
-      }
-
-      const messagePromises = validTokens.map(async (fcmToken) => {
-        try {
-          const message: admin.messaging.Message = {
-            token: fcmToken,
-            notification: { title, body },
-            data: data || {},
-            android: {
-              priority: 'high',
-              notification: { channelId: 'zcanopy_channel', priority: 'high' },
-            },
-            apns: {
-              payload: { aps: { sound: 'default', badge: 1 } },
-            },
-          };
-
-          const response = await admin.messaging().send(message);
-          return { success: true, messageId: response };
-        } catch (error) {
-          this.logger.error(`Failed to send FCM to token ${fcmToken.substring(0, 10)}...: ${(error as Error).message}`);
-          return { success: false, error: (error as Error).message };
-        }
-      });
-
-      const results = await Promise.all(messagePromises);
-      const successCount = results.filter(r => r.success).length;
-
+      const summary = await this.dispatchPush({ tokens: validTokens, title, body, data });
       await this.saveNotification({
         type: 'fcm',
         channel: 'fcm',
         title,
         content: body,
         recipient: brokerCode,
-        result: { success: successCount > 0, messageId: String(successCount) },
+        result: { success: summary.sent > 0, messageId: String(summary.sent), error: summary.errors[0] || '' },
         brokerCode,
       });
-
-      return { success: successCount > 0, message: `Sent to ${successCount}/${validTokens.length} devices` };
+      return { success: summary.sent > 0, message: `Sent to ${summary.sent}/${validTokens.length} devices` };
     } catch (error) {
       this.logger.error(`sendFcmNotification failed for broker ${brokerCode}: ${(error as Error).message}`);
       await this.saveNotification({ type: 'fcm', channel: 'fcm', title, content: body, recipient: brokerCode, result: { success: false, error: (error as Error).message }, brokerCode });
+      return { success: false, message: (error as Error).message };
+    }
+  }
+
+  /**
+   * Customer push. Previously emitted by the customer service onto a channel
+   * nothing subscribed to, so no customer notification ever reached a device.
+   */
+  async sendCustomerPush(payload: {
+    tokens?: string[];
+    title?: string;
+    body?: string;
+    data?: Record<string, string>;
+    imageUrl?: string;
+    badge?: number;
+    customerId?: string;
+    deviceId?: string;
+  }) {
+    const title = String(payload.title || '').trim();
+    const body = String(payload.body || '').trim();
+    const tokens = (payload.tokens || []).map((token) => String(token || '').trim()).filter(Boolean);
+
+    if (!title || !body || !tokens.length) {
+      this.logger.warn('send_customer_push skipped: missing title, body or tokens');
+      return { success: false, message: 'Missing title, body or tokens' };
+    }
+
+    const recipient = payload.customerId || payload.deviceId || 'customer';
+    try {
+      const summary = await this.dispatchPush({
+        tokens,
+        title,
+        body,
+        data: payload.data,
+        imageUrl: payload.imageUrl,
+        badge: payload.badge,
+        clickAction: payload.data?.deepLink ? undefined : 'FLUTTER_NOTIFICATION_CLICK',
+      });
+
+      await this.saveNotification({
+        type: String(payload.data?.type || 'property_match'),
+        channel: 'fcm',
+        title,
+        content: body,
+        recipient,
+        result: { success: summary.sent > 0, messageId: String(summary.sent), error: summary.errors[0] || '' },
+      });
+
+      this.logger.log(`Customer push to ${recipient}: sent=${summary.sent} failed=${summary.failed}`);
+      return { success: summary.sent > 0, message: `Sent to ${summary.sent}/${tokens.length} devices` };
+    } catch (error) {
+      this.logger.error(`sendCustomerPush failed for ${recipient}: ${(error as Error).message}`);
+      await this.saveNotification({
+        type: 'fcm',
+        channel: 'fcm',
+        title,
+        content: body,
+        recipient,
+        result: { success: false, error: (error as Error).message },
+      });
       return { success: false, message: (error as Error).message };
     }
   }

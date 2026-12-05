@@ -16,6 +16,7 @@ import { PaymentController } from './payment.controller';
 import { AdminController } from './admin.controller';
 import { AdminRecommendationController } from './admin-recommendation.controller';
 import { ActivityController } from './activity.controller';
+import { InboxController } from './inbox.controller';
 import { CustomerController } from './customer.controller';
 import { ListingsController } from './listings.controller';
 import { SubscriptionsController } from './subscriptions.controller';
@@ -134,7 +135,7 @@ import { join } from 'path';
       },
     ]),
   ],
-  controllers: [AppController, AuthController, BrokerController, BrokerPublicController, BrokerSessionController, PropertyController, RecommendationController, ActivityController, PaymentController, AdminController, AdminRecommendationController, CustomerController, ListingsController, SubscriptionsController, BookingsController, PaymentLegacyController, GateWayController, NotificationController, UsersController, PublicController, WebPublicController, WebAuthController, WebBrokerController, WebCustomerController, WebSessionController, UploadController, CustomerWebController],
+  controllers: [AppController, AuthController, BrokerController, BrokerPublicController, BrokerSessionController, PropertyController, RecommendationController, ActivityController, PaymentController, AdminController, AdminRecommendationController, CustomerController, ListingsController, SubscriptionsController, BookingsController, PaymentLegacyController, GateWayController, NotificationController, UsersController, PublicController, WebPublicController, WebAuthController, WebBrokerController, WebCustomerController, WebSessionController, UploadController, CustomerWebController, InboxController],
   providers: [AppService, ProxyService, JwtAuthGuard, SpacesService, VideoTranscodeService],
 })
 export class AppModule implements NestModule, OnModuleInit {

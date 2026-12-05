@@ -600,17 +600,6 @@ export class CustomerWebController {
     });
   }
 
-  @Get('notifications')
-  @ApiOperation({ summary: 'Get customer notifications from web dashboard' })
-  async getNotifications(@Req() req: any, @Query() query: any) {
-    const customerId = this.getCustomerId(req);
-    this.logger.log(`[Gateway] getNotifications customerId=${customerId} page=${query.page} limit=${query.limit}`);
-    const result = await this.proxyService.forwardToCustomer('GetNotifications', {
-      customerId,
-      page: Number(query.page) || 1,
-      limit: Math.min(Number(query.limit) || 20, 50),
-    });
-    this.logger.log(`[Gateway] getNotifications response received for customerId=${customerId}`);
-    return result;
-  }
+  // GET /web/customer/notifications moved to InboxController so anonymous devices can
+  // read the same inbox, and it now returns dataJson/imageUrl for deep links.
 }

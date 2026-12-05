@@ -14,13 +14,19 @@ import { CustomerFavoriteEntity } from './entity/customer-favorite.entity';
 import { CustomerCommentEntity } from './entity/customer-comment.entity';
 import { CustomerRatingEntity } from './entity/customer-rating.entity';
 import { DeviceIdentityEntity } from './activity/entity/device-identity.entity';
+import { FunnelEventEntity } from './activity/entity/funnel-event.entity';
+import { UserSessionEntity } from './activity/entity/user-session.entity';
 import { PropertyViewEntity } from './activity/entity/property-view.entity';
+import { DemandGapEntity } from './opportunity/entity/demand-gap.entity';
+import { MatchAlertEntity } from './opportunity/entity/match-alert.entity';
+import { OpportunityAlertEntity } from './opportunity/entity/opportunity-alert.entity';
 import { RecommendationProfileEntity } from './matching/entity/recommendation-profile.entity';
 import { RecommendationSettingEntity } from './matching/entity/recommendation-setting.entity';
 import { RecommendationTemplateEntity } from './matching/entity/recommendation-template.entity';
 import { ActivityModule } from './activity/activity.module';
 import { MatchingController } from './matching/matching.controller';
 import { MatchingModule } from './matching/matching.module';
+import { OpportunityModule } from './opportunity/opportunity.module';
 import { join } from 'path';
 
 @Module({
@@ -28,6 +34,7 @@ import { join } from 'path';
     HttpModule,
     ActivityModule,
     MatchingModule,
+    OpportunityModule,
     ConfigModule.forRoot({ isGlobal: true, envFilePath: 'apps/property/.env' }),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
@@ -57,6 +64,11 @@ import { join } from 'path';
             RecommendationProfileEntity,
             RecommendationSettingEntity,
             RecommendationTemplateEntity,
+            UserSessionEntity,
+            FunnelEventEntity,
+            DemandGapEntity,
+            MatchAlertEntity,
+            OpportunityAlertEntity,
           ],
           // synchronize introspects the whole schema on every boot and issues
           // DDL itself. That is slow, memory-hungry on a large schema, and can
@@ -79,6 +91,8 @@ import { join } from 'path';
       RecommendationProfileEntity,
       RecommendationSettingEntity,
       RecommendationTemplateEntity,
+      UserSessionEntity,
+      FunnelEventEntity,
     ]),
     
     ClientsModule.registerAsync([

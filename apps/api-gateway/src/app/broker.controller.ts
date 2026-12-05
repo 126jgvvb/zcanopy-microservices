@@ -484,6 +484,17 @@ export class BrokerController {
     return this.proxyService.forwardToBroker('SubmitBrokerFeedback', body);
   }
 
+  @Get('demand-opportunities')
+  @ApiOperation({ summary: 'Anonymous demand signals this broker is positioned to serve' })
+  async demandOpportunities(@Req() req: any, @Query() query: any) {
+    const brokerCode = req.user?.brokerCode;
+    this.logger.log(`Demand opportunities request for broker ${brokerCode}`);
+    return this.proxyService.forwardToProperty('GetBrokerDemandOpportunities', {
+      brokerCode: brokerCode || '',
+      limit: Math.min(Number(query.limit) || 20, 50),
+    });
+  }
+
   @Post('fcm-token')
   @ApiOperation({ summary: 'Save or update broker FCM push token' })
   async saveFcmToken(@Body() body: any) {

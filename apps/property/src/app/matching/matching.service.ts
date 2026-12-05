@@ -7,7 +7,7 @@ import { RecommendationProfileEntity } from './entity/recommendation-profile.ent
 import { DeviceIdentityEntity } from '../activity/entity/device-identity.entity';
 import { toListing } from './listing-adapter';
 import { LISTING_CANDIDATES, type ListingCandidatesRepository } from './repository/listing-candidates.repository';
-import { MarketStatsService } from './stats/market-stats.service';
+import { MarketStatsService, medianNumber } from './stats/market-stats.service';
 import { RecommendationSettingsService } from './settings.service';
 import {
   DEFAULT_MIN_SCORE,
@@ -114,6 +114,10 @@ function profilePriceBounds(profile: BehavioralProfile | null): { budgetMin?: nu
   return { budgetMin: profile.price * 0.8, budgetMax: profile.price * 1.2 };
 }
 
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
 @Injectable()
 export class MatchingService {
   constructor(
@@ -162,6 +166,52 @@ export class MatchingService {
         return [{ entity, listing, score: item.score, breakdown: item.breakdown, reasons: item.reasons }];
       }),
       page,
+    };
+  }
+
+  /**
+   * Scores the whole candidate pool for a preference with no threshold and no
+   * pagination, so callers can inspect the score *distribution*. Used by the
+   * demand-gap audit job — deliberately kept out of the request path because it
+   * touches every candidate, not just the returned page.
+   */
+  async auditPreference(
+    pref: Preference,
+    opts: { sampleLimit?: number; now?: Date } = {},
+  ): Promise<{
+    candidates: number;
+    passedHardFilters: number;
+    scored: number;
+    scores: number[];
+    best: number;
+    median: number;
+    sample: Array<{ listingId: string; score: number }>;
+  }> {
+    const settings = await this.settings.getSettings();
+    const enriched = await this.enrichPreference(pref, { personalize: false }, settings.historyLimit, settings.weights);
+    const candidates = await this.candidates.findCandidates(enriched.pref);
+    const now = opts.now ?? new Date();
+    const passed = candidates.filter((listing) => passesHardFilters(listing, enriched.pref));
+
+    const scored: ScoredListing[] = [];
+    for (const listing of passed) {
+      const typical = await this.stats.get(listing.listingType, listing.propertyType, listing.currency, listing.city);
+      const match = scoreListing(listing, enriched.pref, { now, typicalPricePerSqm: typical });
+      if (match) scored.push(match);
+    }
+
+    const sorted = sortMatches(scored);
+    const scores = sorted.map((item) => item.score);
+    const sampleLimit = Math.max(1, Math.min(200, opts.sampleLimit ?? 30));
+
+    return {
+      candidates: candidates.length,
+      passedHardFilters: passed.length,
+      scored: sorted.length,
+      scores,
+      best: scores.length ? round1(scores[0]) : 0,
+      median: medianNumber(scores) ?? 0,
+      sample: sorted.slice(0, sampleLimit).map((item) => ({ listingId: item.listing.id, score: item.score })),
     };
   }
 
@@ -256,6 +306,28 @@ export class MatchingService {
       returned: items.length,
       minScore,
     };
+  }
+
+  /**
+   * Scores an explicit set of listings with no threshold and no cutoff. Used to
+   * audit the score distribution of the results a user was actually shown.
+   */
+  async scoreAllEntities(
+    entities: readonly PropertyEntity[],
+    pref: Preference,
+    opts: { now?: Date } = {},
+  ): Promise<Array<{ entity: PropertyEntity; listing: Listing; score: number }>> {
+    const now = opts.now ?? new Date();
+    const out: Array<{ entity: PropertyEntity; listing: Listing; score: number }> = [];
+
+    for (const entity of entities) {
+      const listing = toListing(entity);
+      const typical = await this.stats.get(listing.listingType, listing.propertyType, listing.currency, listing.city);
+      const match = scoreListing(listing, pref, { now, typicalPricePerSqm: typical });
+      out.push({ entity, listing, score: match ? match.score : 0 });
+    }
+
+    return out.sort((a, b) => b.score - a.score);
   }
 
   async similarListing(basePropertyId: string, deviceId?: string | null, customerId?: string | null, limit = 6, minScore = DEFAULT_MIN_SCORE): Promise<MatchPage> {

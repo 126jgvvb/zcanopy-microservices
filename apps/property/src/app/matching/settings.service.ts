@@ -11,6 +11,107 @@ export interface AlgorithmSettings {
   minScore: number;
   historyLimit: number;
   enabled: boolean;
+  alerts: AlertSettings;
+}
+
+/**
+ * Thresholds for the two opportunity alert flows:
+ *  - customer match alerts (a dropped-off search gets scored matches pushed)
+ *  - broker demand alerts (searches whose results score too low mean there is
+ *    unmet demand in that area, so brokers who could serve it are told)
+ * All of these are editable from the admin dashboard.
+ */
+export interface AlertSettings {
+  customerMatchesEnabled: boolean;
+  dropOffAfterMinutes: number;
+  demandMaxAgeHours: number;
+  matchMinScore: number;
+  matchLimitPerAlert: number;
+  maxAlertsPerCustomerPerDay: number;
+  alertCooldownMinutes: number;
+  dedupeDays: number;
+  includeAnonymousDevices: boolean;
+  demandAlertsEnabled: boolean;
+  weakScoreThreshold: number;
+  weakRatio: number;
+  minSearchesPerGap: number;
+  gapWindowDays: number;
+  minTypeSimilarity: number;
+  priceTolerancePct: number;
+  minBrokerRating: number;
+  minBrokerProperties: number;
+  maxBrokersPerGap: number;
+  brokerCooldownDays: number;
+  auditBatchSize: number;
+  dryRun: boolean;
+}
+
+export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
+  customerMatchesEnabled: true,
+  dropOffAfterMinutes: 45,
+  demandMaxAgeHours: 72,
+  matchMinScore: 65,
+  matchLimitPerAlert: 3,
+  maxAlertsPerCustomerPerDay: 3,
+  alertCooldownMinutes: 360,
+  dedupeDays: 14,
+  includeAnonymousDevices: true,
+  demandAlertsEnabled: true,
+  weakScoreThreshold: 50,
+  weakRatio: 0.6,
+  minSearchesPerGap: 5,
+  gapWindowDays: 7,
+  minTypeSimilarity: 0.6,
+  priceTolerancePct: 15,
+  minBrokerRating: 3.5,
+  minBrokerProperties: 1,
+  maxBrokersPerGap: 25,
+  brokerCooldownDays: 7,
+  auditBatchSize: 40,
+  dryRun: false,
+};
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function clampBoolean(value: unknown, fallback: boolean): boolean {
+  return value == null ? fallback : Boolean(value);
+}
+
+export function cleanAlerts(raw: unknown): AlertSettings {
+  const defaults = DEFAULT_ALERT_SETTINGS;
+  const input = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const num = (key: keyof AlertSettings, min: number, max: number) =>
+    clampNumber(input[key], min, max, defaults[key] as number);
+  const bool = (key: keyof AlertSettings) => clampBoolean(input[key], defaults[key] as boolean);
+
+  return {
+    customerMatchesEnabled: bool('customerMatchesEnabled'),
+    dropOffAfterMinutes: num('dropOffAfterMinutes', 5, 1440),
+    demandMaxAgeHours: num('demandMaxAgeHours', 1, 720),
+    matchMinScore: num('matchMinScore', 0, 100),
+    matchLimitPerAlert: num('matchLimitPerAlert', 1, 5),
+    maxAlertsPerCustomerPerDay: num('maxAlertsPerCustomerPerDay', 1, 10),
+    alertCooldownMinutes: num('alertCooldownMinutes', 15, 4320),
+    dedupeDays: num('dedupeDays', 1, 90),
+    includeAnonymousDevices: bool('includeAnonymousDevices'),
+    demandAlertsEnabled: bool('demandAlertsEnabled'),
+    weakScoreThreshold: num('weakScoreThreshold', 1, 99),
+    weakRatio: num('weakRatio', 0.05, 1),
+    minSearchesPerGap: num('minSearchesPerGap', 1, 500),
+    gapWindowDays: num('gapWindowDays', 1, 90),
+    minTypeSimilarity: num('minTypeSimilarity', 0, 1),
+    priceTolerancePct: num('priceTolerancePct', 0, 100),
+    minBrokerRating: num('minBrokerRating', 0, 5),
+    minBrokerProperties: num('minBrokerProperties', 1, 50),
+    maxBrokersPerGap: num('maxBrokersPerGap', 1, 200),
+    brokerCooldownDays: num('brokerCooldownDays', 1, 60),
+    auditBatchSize: num('auditBatchSize', 5, 200),
+    dryRun: bool('dryRun'),
+  };
 }
 
 const GLOBAL_SETTINGS_KEY = 'global';
@@ -57,10 +158,13 @@ export class RecommendationSettingsService {
       minScore: Number.isFinite(Number(parsed.minScore)) ? Math.min(100, Math.max(0, Number(parsed.minScore))) : DEFAULT_MIN_SCORE,
       historyLimit: Number.isFinite(Number(parsed.historyLimit)) ? Math.min(50, Math.max(1, Number(parsed.historyLimit))) : DEFAULT_HISTORY_LIMIT,
       enabled: parsed.enabled == null ? true : Boolean(parsed.enabled),
+      alerts: cleanAlerts(parsed.alerts),
     };
   }
 
-  async updateSettings(input: Partial<Omit<AlgorithmSettings, 'weights'>> & { weights?: unknown }): Promise<AlgorithmSettings> {
+  async updateSettings(
+    input: Partial<Omit<AlgorithmSettings, 'weights' | 'alerts'>> & { weights?: unknown; alerts?: unknown },
+  ): Promise<AlgorithmSettings> {
     const current = await this.getSettings();
     const next: AlgorithmSettings = {
       weights: input.weights ? cleanWeights(input.weights) : current.weights,
@@ -70,6 +174,7 @@ export class RecommendationSettingsService {
           ? Math.min(50, Math.max(1, Number(input.historyLimit)))
           : current.historyLimit,
       enabled: input.enabled == null ? current.enabled : Boolean(input.enabled),
+      alerts: input.alerts ? cleanAlerts(input.alerts) : current.alerts,
     };
 
     const row =

@@ -20,6 +20,8 @@ service BrokerService{
   rpc Withdraw (WithdrawRequest) returns (WithdrawResponse);
   rpc GetWallet (GetWalletRequest) returns (GetWalletResponse);
   rpc SaveBrokerFcmToken (SaveBrokerFcmTokenRequest) returns (SaveBrokerFcmTokenResponse);
+  rpc GetBrokerFcmTokens (GetBrokerFcmTokensRequest) returns (GetBrokerFcmTokensResponse);
+  rpc DeactivateBrokerFcmTokens (DeactivateBrokerFcmTokensRequest) returns (DeactivateBrokerFcmTokensResponse);
   rpc RequestOtp (RequestOtpRequest) returns (RequestOtpResponse);
   rpc ResendOtp (ResendOtpRequest) returns (ResendOtpResponse);
   rpc LoginBroker (LoginBrokerRequest) returns (LoginBrokerResponse);
@@ -1012,4 +1014,23 @@ message GetBrokerLandlordsRequest {
 
 message GetBrokerLandlordsResponse {
   repeated Landlord landlords = 1;
+}
+
+message GetBrokerFcmTokensRequest {
+  string brokerCode = 1;
+}
+
+message GetBrokerFcmTokensResponse {
+  repeated string tokens = 1;
+  int32 count = 2;
+}
+
+message DeactivateBrokerFcmTokensRequest {
+  repeated string tokens = 1;
+  string reason = 2;
+}
+
+message DeactivateBrokerFcmTokensResponse {
+  bool success = 1;
+  int32 deactivated = 2;
 }

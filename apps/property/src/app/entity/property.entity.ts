@@ -1,4 +1,4 @@
-import {Entity,Column,PrimaryColumn} from 'typeorm';
+import {Entity,Column,Index,PrimaryColumn} from 'typeorm';
 
 export interface GeoSpatialField {
   lat: number;
@@ -57,6 +57,20 @@ export interface BookingState {
   latestBookingDate?: string;
 }
 
+/**
+ * The recommendation, explorer, search and nearby queries all start here, and
+ * until now the table had no index at all — every call was a full sequential
+ * scan plus a sort. These cover the fixed predicates (available + listed) and
+ * the columns the filters group by. Expression indexes (`lower(...)`, the
+ * coordinate extraction) are created in
+ * `PropertyService.ensurePerformanceIndexes()` because TypeORM decorators cannot
+ * express them.
+ */
+@Index(['isAvailable', 'showOnLandingPage', 'createdAt'])
+@Index(['listingKind', 'price'])
+@Index(['propertyType', 'isAvailable'])
+@Index(['district', 'subCounty'])
+@Index(['brokersUniqueCode', 'isAvailable'])
 @Entity()
 export class PropertyEntity {
   /**

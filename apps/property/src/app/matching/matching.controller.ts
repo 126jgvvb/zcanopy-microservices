@@ -74,6 +74,7 @@ interface UpdateAdminRecommendationSettingsRequest {
   minScore?: number;
   historyLimit?: number;
   enabled?: boolean;
+  alertsJson?: string;
 }
 
 interface SaveRecommendationTemplateRequest {
@@ -213,11 +214,20 @@ export class MatchingController {
         weights = undefined;
       }
     }
+    let alerts: Record<string, unknown> | undefined;
+    if (req.alertsJson) {
+      try {
+        alerts = JSON.parse(req.alertsJson) as Record<string, unknown>;
+      } catch {
+        alerts = undefined;
+      }
+    }
     const settings = await this.settings.updateSettings({
       weights,
       minScore: req.minScore,
       historyLimit: req.historyLimit,
       enabled: req.enabled,
+      alerts,
     });
     return this.toSettingsResponse(settings);
   }
@@ -377,6 +387,7 @@ export class MatchingController {
       minScore: settings.minScore,
       historyLimit: settings.historyLimit,
       enabled: settings.enabled,
+      alertsJson: JSON.stringify(settings.alerts),
     };
   }
 

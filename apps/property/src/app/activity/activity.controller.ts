@@ -1,12 +1,43 @@
 import { Controller, Logger } from '@nestjs/common';
 import { GrpcMethod } from '@nestjs/microservices';
 import { ActivityService } from './activity.service';
+import { SessionService } from './session.service';
+import type { FunnelEventInput } from './session.service';
+
+function toEvents(raw: unknown): FunnelEventInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const event = item as Record<string, unknown>;
+      return {
+        stage: String(event.stage ?? ''),
+        propertyId: event.propertyId == null ? null : String(event.propertyId),
+        searchId: event.searchId == null ? null : Number(event.searchId),
+        score: event.score == null ? null : Number(event.score),
+        rank: event.rank == null ? null : Number(event.rank),
+        metadata:
+          event.metadataJson && typeof event.metadataJson === 'string'
+            ? (() => {
+                try {
+                  return JSON.parse(event.metadataJson as string) as Record<string, unknown>;
+                } catch {
+                  return null;
+                }
+              })()
+            : ((event.metadata as Record<string, unknown>) ?? null),
+      };
+    });
+}
 
 @Controller()
 export class ActivityController {
   private readonly logger = new Logger(ActivityController.name);
 
-  constructor(private readonly activity: ActivityService) {}
+  constructor(
+    private readonly activity: ActivityService,
+    private readonly sessions: SessionService,
+  ) {}
 
   @GrpcMethod('PropertyService', 'RecordPropertyView')
   async recordPropertyView(req: {
@@ -76,6 +107,160 @@ export class ActivityController {
   @GrpcMethod('PropertyService', 'LinkDeviceToCustomer')
   async linkDevice(req: { deviceId?: string; customerId?: string }) {
     const result = await this.activity.linkDeviceToCustomer(req.deviceId || '', req.customerId || '');
-    return { success: true, updatedSearches: result.updatedSearches, updatedViews: result.updatedViews };
+    return {
+      success: true,
+      updatedSearches: result.updatedSearches,
+      updatedViews: result.updatedViews,
+      updatedSessions: result.updatedSessions,
+    };
+  }
+
+  /**
+   * Batched funnel ingest. The mobile app buffers a session's events and posts
+   * them in one request, so tracking adds at most one round trip per visit
+   * instead of one per tap.
+   */
+  @GrpcMethod('PropertyService', 'RecordFunnelEvents')
+  async recordFunnelEvents(req: {
+    deviceId?: string;
+    customerId?: string;
+    city?: string;
+    area?: string;
+    templateKey?: string;
+    intentJson?: string;
+    eventsJson?: string;
+  }) {
+    let intent: Record<string, unknown> | null = null;
+    if (req.intentJson) {
+      try {
+        const parsed = JSON.parse(req.intentJson) as unknown;
+        intent = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        intent = null;
+      }
+    }
+
+    let events = toEvents([]);
+    if (req.eventsJson) {
+      try {
+        events = toEvents(JSON.parse(req.eventsJson));
+      } catch {
+        events = [];
+      }
+    }
+
+    const result = await this.sessions.recordEvents({
+      deviceId: req.deviceId || null,
+      customerId: req.customerId || null,
+      city: req.city || null,
+      area: req.area || null,
+      templateKey: req.templateKey || null,
+      intent,
+      events,
+    });
+    this.logger.log(`funnel-events device=${req.deviceId || ''} customer=${req.customerId || ''} recorded=${result.recorded} stage=${result.stageReached}`);
+    return { success: true, sessionId: result.sessionId, recorded: result.recorded, stageReached: result.stageReached };
+  }
+
+  @GrpcMethod('PropertyService', 'MarkSessionConverted')
+  async markSessionConverted(req: { deviceId?: string; customerId?: string; propertyId?: string }) {
+    const result = await this.sessions.markConverted({
+      deviceId: req.deviceId || null,
+      customerId: req.customerId || null,
+      propertyId: req.propertyId || null,
+    });
+    return { success: true, sessionId: result.sessionId ?? '' };
+  }
+
+  @GrpcMethod('PropertyService', 'GetSessionFunnel')
+  async getSessionFunnel(req: { sessionId?: string }) {
+    const { session, events } = await this.sessions.getFunnel(req.sessionId || '');
+    return {
+      session: session
+        ? {
+            id: session.id,
+            deviceId: session.deviceId || '',
+            customerId: session.customerId || '',
+            templateKey: session.templateKey,
+            city: session.city,
+            area: session.area,
+            stageReached: session.stageReached,
+            searchCount: session.searchCount,
+            clickCount: session.clickCount,
+            viewCount: session.viewCount,
+            contactCount: session.contactCount,
+            converted: session.converted,
+            bookingPropertyId: session.bookingPropertyId || '',
+            intentJson: session.intentJson,
+            startedAt: new Date(session.startedAt).toISOString(),
+            lastSeenAt: new Date(session.lastSeenAt).toISOString(),
+            endedAt: session.endedAt ? new Date(session.endedAt).toISOString() : '',
+          }
+        : null,
+      events: events.map((event) => ({
+        id: event.id,
+        stage: event.stage,
+        propertyId: event.propertyId || '',
+        searchId: event.searchId ?? 0,
+        score: event.score ?? 0,
+        rank: event.rank ?? 0,
+        metadataJson: event.metadataJson,
+        createdAt: new Date(event.createdAt).toISOString(),
+      })),
+    };
+  }
+
+  @GrpcMethod('PropertyService', 'ListUserSessions')
+  async listUserSessions(req: {
+    page?: number;
+    limit?: number;
+    deviceId?: string;
+    customerId?: string;
+    stage?: string;
+    converted?: boolean;
+    hasConverted?: boolean;
+  }) {
+    const result = await this.sessions.listSessions({
+      page: req.page,
+      limit: req.limit,
+      deviceId: req.deviceId,
+      customerId: req.customerId,
+      stage: req.stage,
+      converted: req.hasConverted ? req.converted : null,
+    });
+    return {
+      sessions: result.sessions.map((session) => ({
+        id: session.id,
+        deviceId: session.deviceId || '',
+        customerId: session.customerId || '',
+        templateKey: session.templateKey,
+        city: session.city,
+        area: session.area,
+        stageReached: session.stageReached,
+        searchCount: session.searchCount,
+        clickCount: session.clickCount,
+        viewCount: session.viewCount,
+        contactCount: session.contactCount,
+        converted: session.converted,
+        bookingPropertyId: session.bookingPropertyId || '',
+        intentJson: session.intentJson,
+        startedAt: new Date(session.startedAt).toISOString(),
+        lastSeenAt: new Date(session.lastSeenAt).toISOString(),
+        endedAt: session.endedAt ? new Date(session.endedAt).toISOString() : '',
+      })),
+      total: result.total,
+      page: result.page,
+      limit: result.limit,
+    };
+  }
+
+  @GrpcMethod('PropertyService', 'GetFunnelSummary')
+  async getFunnelSummary(req: { withinDays?: number }) {
+    const withinDays = Math.max(1, Math.min(180, Number(req.withinDays) || 30));
+    const counts = await this.sessions.getFunnelSummary({ withinDays });
+    return {
+      withinDays,
+      stages: Object.entries(counts).map(([stage, sessions]) => ({ stage, sessions })),
+    };
   }
 }

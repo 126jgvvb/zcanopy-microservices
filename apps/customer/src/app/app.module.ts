@@ -15,6 +15,8 @@ import { CustomerOtpEntity } from './entity/customer-otp.entity';
 import { CustomerMessageEntity } from './entity/customer-message.entity';
 import { CustomerNotificationEntity } from './entity/customer-notification.entity';
 import { CustomerSearchEntity } from './entity/customer-search.entity';
+import { CustomerDeviceTokenEntity } from './entity/customer-device-token.entity';
+import { NotificationInboxService } from './notification-inbox.service';
 import { CustomerCronService } from './cron.service';
 import { join } from 'path';
 
@@ -43,13 +45,13 @@ import { join } from 'path';
             idleTimeoutMillis: 30_000,
             connectionTimeoutMillis: 15_000,
           },
-          entities: [CustomerEntity, CustomerOtpEntity, CustomerMessageEntity, CustomerNotificationEntity, CustomerSearchEntity],
+          entities: [CustomerEntity, CustomerOtpEntity, CustomerMessageEntity, CustomerNotificationEntity, CustomerSearchEntity, CustomerDeviceTokenEntity],
           synchronize: config.get<string>('DB_SYNCHRONIZE') !== 'false',
           logging: config.get<string>('DB_LOGGING') === 'true',
         };
       },
     }),
-    TypeOrmModule.forFeature([CustomerEntity, CustomerOtpEntity, CustomerMessageEntity, CustomerNotificationEntity, CustomerSearchEntity]),
+    TypeOrmModule.forFeature([CustomerEntity, CustomerOtpEntity, CustomerMessageEntity, CustomerNotificationEntity, CustomerSearchEntity, CustomerDeviceTokenEntity]),
     ClientsModule.registerAsync([
       {
         name: 'AUTH_CLIENT',
@@ -100,6 +102,6 @@ import { join } from 'path';
     ]),
   ],
   controllers: [AppController, CustomerController, CustomerGrpcController],
-  providers: [AppService, CustomerService, JwtAuthGuard, CustomerCronService],
+  providers: [AppService, CustomerService, NotificationInboxService, JwtAuthGuard, CustomerCronService],
 })
 export class AppModule {}

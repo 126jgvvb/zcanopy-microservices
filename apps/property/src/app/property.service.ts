@@ -14,6 +14,7 @@ import { CustomerFavoriteEntity } from './entity/customer-favorite.entity';
 import { CustomerCommentEntity } from './entity/customer-comment.entity';
 import { CustomerRatingEntity } from './entity/customer-rating.entity';
 import { ActivityService } from './activity/activity.service';
+import { SessionService } from './activity/session.service';
 import { MatchingService } from './matching/matching.service';
 import { toListing } from './matching/listing-adapter';
 import type { Preference } from './matching/domain/types';
@@ -141,7 +142,13 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PropertyService.name);
   private redis!: Redis;
   private redisSubscriber!: Redis;
-  private nearbySubscribers: Map<string, { customerId: string; radius: number; lat: number; lng: number }[]> = new Map();
+  /**
+   * Nearby watchers live in Redis, not process memory: an in-memory Map meant a
+   * restart wiped every subscription and each replica only ever knew its own, so
+   * matching depended on which pod happened to handle the publish.
+   */
+  private readonly nearbyRegistryKey = 'nearby:subscribers';
+  private readonly nearbyEntryTtlMs = 24 * 60 * 60 * 1000;
   private escrowSweepInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -164,6 +171,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     private readonly httpService: HttpService,
     @Optional() private readonly matching?: MatchingService,
     @Optional() private readonly activityService?: ActivityService,
+    @Optional() private readonly sessions?: SessionService,
   ) {}
 
   async onModuleInit() {
@@ -212,6 +220,36 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         this.logger.error(`Periodic escrow sweep failed: ${err.message}`);
       });
     }, 15 * 60 * 1000);
+
+    await this.ensurePerformanceIndexes();
+  }
+
+  /**
+   * Expression indexes TypeORM decorators cannot express. Every statement is
+   * static DDL with no interpolated input, and `IF NOT EXISTS` makes it
+   * idempotent so several replicas racing at boot is harmless. Set
+   * `DB_ENSURE_INDEXES=false` to skip (e.g. when the role lacks DDL rights).
+   */
+  private async ensurePerformanceIndexes(): Promise<void> {
+    if (process.env.DB_ENSURE_INDEXES === 'false') return;
+    const table = this.propertyRepo.metadata.tableName;
+    const statements = [
+      `CREATE INDEX IF NOT EXISTS idx_prop_av_landing_created ON "${table}" ("isAvailable", "showOnLandingPage", "createdAt" DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_type_lower ON "${table}" (lower("propertyType"))`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_subcounty_lower ON "${table}" (lower("subCounty"))`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_district_lower ON "${table}" (lower("district"))`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_location_lower ON "${table}" (lower("location"))`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_listing_kind_lower ON "${table}" (lower("listingKind"))`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_coord_lat ON "${table}" (((postgis_spatial_field->>'lat')::numeric))`,
+      `CREATE INDEX IF NOT EXISTS idx_prop_coord_lng ON "${table}" (((postgis_spatial_field->>'lng')::numeric))`,
+    ];
+    for (const sql of statements) {
+      try {
+        await this.propertyRepo.query(sql);
+      } catch (err) {
+        this.logger.warn(`Index bootstrap skipped (${sql.slice(0, 60)}…): ${(err as Error).message}`);
+      }
+    }
   }
 
   async onModuleDestroy() {
@@ -230,18 +268,32 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
   private async handleNearbyPropertyUpdate(data: { propertyId: string; lat: number; lng: number; title: string; propertyType: string }) {
     try {
       const channelName = 'nearby_property_updates';
+      const entries = await this.redis.hgetall(this.nearbyRegistryKey);
+      const staleFields: string[] = [];
       const matchedCustomerIds: string[] = [];
 
-      for (const [propertyType, subscribers] of this.nearbySubscribers) {
-        if (data.propertyType && propertyType && data.propertyType !== propertyType) {
+      for (const [field, raw] of Object.entries(entries)) {
+        let sub: { customerId: string; radius: number; lat: number; lng: number; propertyType?: string; updatedAt?: number };
+        try {
+          sub = JSON.parse(raw);
+        } catch {
+          staleFields.push(field);
           continue;
         }
-        for (const sub of subscribers) {
-          const distance = this.haversineDistance(sub.lat, sub.lng, data.lat, data.lng);
-          if (distance <= sub.radius) {
-            matchedCustomerIds.push(sub.customerId);
-          }
+        if (!sub?.customerId || Date.now() - Number(sub.updatedAt ?? 0) > this.nearbyEntryTtlMs) {
+          staleFields.push(field);
+          continue;
         }
+        if (data.propertyType && sub.propertyType && data.propertyType !== sub.propertyType) {
+          continue;
+        }
+        if (this.haversineDistance(sub.lat, sub.lng, data.lat, data.lng) <= sub.radius) {
+          matchedCustomerIds.push(sub.customerId);
+        }
+      }
+
+      if (staleFields.length) {
+        await this.redis.hdel(this.nearbyRegistryKey, ...staleFields);
       }
 
       if (matchedCustomerIds.length > 0) {
@@ -250,7 +302,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
           title: data.title,
           lat: data.lat,
           lng: data.lng,
-          matchedCustomers: matchedCustomerIds,
+          matchedCustomers: [...new Set(matchedCustomerIds)],
         }));
       }
     } catch (err) {
@@ -2032,18 +2084,16 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
   async trackNearbyProperties(dto: { customerId: string; lat: number; lng: number; radiusKm: number; propertyType?: string }): Promise<{ success: boolean; channel: string }> {
     try {
       const channelName = 'nearby_property_updates';
+      const propertyType = String(dto.propertyType || '').trim();
 
-      const existingSubscribers = this.nearbySubscribers.get(dto.propertyType || '') || [];
-      const filtered = existingSubscribers.filter(s => s.customerId !== dto.customerId);
-      filtered.push({
+      await this.redis.hset(this.nearbyRegistryKey, `${dto.customerId}|${propertyType}`, JSON.stringify({
         customerId: dto.customerId,
-        radius: dto.radiusKm,
-        lat: dto.lat,
-        lng: dto.lng,
-      });
-      this.nearbySubscribers.set(dto.propertyType || '', filtered);
-
-      await this.redisSubscriber.subscribe(channelName);
+        propertyType,
+        radius: Number(dto.radiusKm) || 0,
+        lat: Number(dto.lat),
+        lng: Number(dto.lng),
+        updatedAt: Date.now(),
+      }));
 
       return {
         success: true,
@@ -2422,7 +2472,7 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-async createCustomerBooking(dto: { customerId: string; propertyId: string; customerName: string; customerPhone: string; customerEmail?: string; date: string; amount: number; reason?: string; status?: string }): Promise<{ success: boolean; message: string; bookingId?: string; bookingCode?: string; brokerPhone?:string }> {
+async createCustomerBooking(dto: { customerId: string; propertyId: string; customerName: string; customerPhone: string; customerEmail?: string; date: string; amount: number; reason?: string; status?: string; deviceId?: string | null }): Promise<{ success: boolean; message: string; bookingId?: string; bookingCode?: string; brokerPhone?:string }> {
     this.logger.log(`[Property] createCustomerBooking START customerId=${dto.customerId} propertyId=${dto.propertyId} amount=${dto.amount}`);
     try {
       // No session validation needed - customerId comes from JWT
@@ -2515,6 +2565,16 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
       property.allowedViewers = [...(property.allowedViewers ?? []), viewer];
       property.isAvailable = false;
       await this.propertyRepo.save(property);
+
+      // Close the funnel: this session converted, so the drop-off alert jobs
+      // must stop chasing this visitor for this demand.
+      this.sessions
+        ?.markConverted({
+          deviceId: dto.deviceId || null,
+          customerId: dto.customerId,
+          propertyId: property.id,
+        })
+        .catch(() => undefined);
 
       this.redis.publish('broker_booking_created', JSON.stringify({
         brokerCode: property.brokersUniqueCode,
@@ -3281,6 +3341,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
           recentSearch.listingKind = dto.listingKind || recentSearch.listingKind || 'rent';
           recentSearch.hasVideoTour = Boolean(dto.hasVideoTour ?? recentSearch.hasVideoTour);
           await this.searchRepo.save(recentSearch);
+          this.trackSearch(recentSearch);
           return { success: true };
         }
       }
@@ -3304,11 +3365,48 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
       });
 
       await this.searchRepo.save(search);
+      this.trackSearch(search);
       return { success: true };
     } catch (err) {
       this.logger.error(`Failed to record search: ${(err as Error).message}`);
       return { success: false };
     }
+  }
+
+  /**
+   * Mirrors a recorded search onto the session funnel so the demand signal is
+   * queryable per session. Best effort: a missing session service or a tracking
+   * failure must never fail the search request itself.
+   */
+  private trackSearch(search: CustomerSearchEntity): void {
+    if (!this.sessions) return;
+    const intent = {
+      query: search.query || '',
+      propertyType: search.propertyType || '',
+      listingKind: search.listingKind || 'rent',
+      minPrice: Number(search.minPrice) || 0,
+      maxPrice: Number(search.maxPrice) || 0,
+      area: search.subCounty || search.location || '',
+      subCounty: search.subCounty || '',
+      district: search.district || '',
+      radiusKm: Number(search.radius) || 0,
+      resultCount: Number(search.resultCount) || 0,
+    };
+    this.sessions
+      .record({
+        deviceId: search.deviceId || null,
+        customerId: search.customerId || null,
+        city: search.district || '',
+        area: intent.area,
+        intent,
+        event: { stage: 'search', searchId: Number(search.id) || null, metadata: intent },
+      })
+      .then((result) => {
+        if (result?.sessionId && !search.sessionId) {
+          this.searchRepo.update({ id: search.id }, { sessionId: result.sessionId }).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
   }
 
   async getCustomerSearches(dto: { customerId: string; page: number; limit: number }): Promise<{ searches: any[]; total: number }> {
@@ -3762,11 +3860,10 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
       const limit = Number(dto.limit) || 50;
       const where: any = { resultCount: 0 };
 
-      if (dto.fromDate) {
-        where.createdAt = new Date(dto.fromDate);
-      } else {
-        where.createdAt = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-      }
+      // createdAt is a range, not an equality: matching a Date down to the
+      // millisecond meant this returned nothing in practice.
+      const from = dto.fromDate ? new Date(dto.fromDate) : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      where.createdAt = Between(from, new Date());
 
       const [searches, total] = await this.searchRepo.findAndCount({
         where,

@@ -248,6 +248,12 @@ private getEmptyBroker(): any {
                 }
             });
 
+            this.subscriber.subscribe('fcm_tokens_invalid', (err) => {
+                if (err) {
+                    console.error('Failed to subscribe to fcm_tokens_invalid', err);
+                }
+            });
+
             this.subscriber.subscribe('broker_property_created', (err) => {
                 if (err) {
                     console.error('Failed to subscribe to broker_property_created', err);
@@ -291,6 +297,13 @@ private getEmptyBroker(): any {
                     const raw = JSON.parse(message);
                     const data = raw.data || raw;
                     await this.handleBrokerPropertyCreated(data);
+                } else if (channel === 'fcm_tokens_invalid') {
+                    const raw = JSON.parse(message);
+                    const data = raw.data || raw;
+                    const tokens = Array.isArray(data.tokens) ? data.tokens.map(String) : [];
+                    if (tokens.length) {
+                        await this.deactivateBrokerFcmTokens(tokens, data.reason || 'fcm unregistered');
+                    }
                 }
             });
 
@@ -1777,6 +1790,26 @@ private getEmptyBroker(): any {
                 message: 'Property payment processing failed',
             };
         }
+    }
+
+    /**
+     * Active push registrations for a broker. Other services (the demand-alert
+     * worker) need the token list to fan out without reaching into this
+     * service's database.
+     */
+    async getBrokerFcmTokens(brokerCode: string): Promise<string[]> {
+        const code = String(brokerCode || '').trim();
+        if (!code) return [];
+        const rows = await this.fcmTokenRepo.find({ where: { brokerCode: code, isActive: true } });
+        return [...new Set(rows.map((row) => String(row.fcmToken || '').trim()).filter(Boolean))];
+    }
+
+    async deactivateBrokerFcmTokens(tokens: string[], reason = 'fcm unregistered'): Promise<number> {
+        const list = (tokens || []).map((token) => String(token || '').trim()).filter(Boolean);
+        if (!list.length) return 0;
+        const result = await this.fcmTokenRepo.update({ fcmToken: In(list) }, { isActive: false });
+        this.logger.warn(`Deactivated ${result.affected ?? 0} broker FCM token(s): ${reason}`);
+        return Number(result.affected ?? 0);
     }
 
     async sendFcmNotification(brokerCode: string, title: string, body: string, data?: Record<string, string>) {

@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { Between, In, Repository } from 'typeorm';
 import { CustomerSearchEntity } from '../entity/customer-search.entity';
 import { PropertyEntity } from '../entity/property.entity';
 import { RecommendationProfileEntity } from '../matching/entity/recommendation-profile.entity';
 import { DeviceIdentityEntity } from './entity/device-identity.entity';
 import { PropertyViewEntity } from './entity/property-view.entity';
+import { SessionService } from './session.service';
 import { toListing } from '../matching/listing-adapter';
 import type { BehavioralProfile, ListingType } from '../matching/domain/types';
 
@@ -90,6 +91,7 @@ export class ActivityService {
     private readonly profileRepo: Repository<RecommendationProfileEntity>,
     @InjectRepository(PropertyEntity)
     private readonly propertyRepo: Repository<PropertyEntity>,
+    private readonly sessions: SessionService,
   ) {}
 
   async touchDevice(deviceId: string, customerId?: string | null): Promise<DeviceIdentityEntity | null> {
@@ -113,12 +115,16 @@ export class ActivityService {
     return changed ? this.deviceRepo.save(device) : device;
   }
 
-  async linkDeviceToCustomer(deviceId: string, customerId: string): Promise<{ updatedSearches: number; updatedViews: number }> {
+  async linkDeviceToCustomer(
+    deviceId: string,
+    customerId: string,
+  ): Promise<{ updatedSearches: number; updatedViews: number; updatedSessions: number }> {
     const cleanDevice = normalizeId(deviceId);
     const cleanCustomer = normalizeId(customerId);
-    if (!cleanDevice || !cleanCustomer) return { updatedSearches: 0, updatedViews: 0 };
+    if (!cleanDevice || !cleanCustomer) return { updatedSearches: 0, updatedViews: 0, updatedSessions: 0 };
 
     await this.touchDevice(cleanDevice, cleanCustomer);
+    const updatedSessions = await this.sessions.linkDevice(cleanDevice, cleanCustomer).catch(() => 0);
 
     const searchUpdate = await this.searchRepo
       .createQueryBuilder()
@@ -139,10 +145,11 @@ export class ActivityService {
     return {
       updatedSearches: Number(searchUpdate.affected ?? 0),
       updatedViews: Number(viewUpdate.affected ?? 0),
+      updatedSessions,
     };
   }
 
-  async recordView(dto: RecordViewDto): Promise<{ success: boolean; id?: string }> {
+  async recordView(dto: RecordViewDto): Promise<{ success: boolean; id?: string; deduplicated?: boolean }> {
     const deviceId = normalizeId(dto.deviceId);
     const customerId = normalizeId(dto.customerId);
     if (!deviceId && !customerId) return { success: false };
@@ -152,29 +159,57 @@ export class ActivityService {
     if (!property) return { success: false };
 
     const listing = toListing(property);
-    const saved = await this.viewRepo.save(
-      this.viewRepo.create({
-        propertyId: property.id,
-        deviceId: deviceId || null,
-        customerId: customerId || null,
-        source: normalizeId(dto.source) || 'details',
-        title: property.title,
-        propertyType: property.propertyType,
-        listingKind: listing.listingType,
-        location: property.location,
-        subCounty: property.subCounty,
-        district: property.district,
-        lat: listing.lat,
-        lng: listing.lon,
-        bedrooms: property.bedrooms,
-        bathrooms: property.bathrooms,
-        measurement: property.measurement,
-        areaSqm: property.areaSqm,
-        price: property.price,
-      }),
-    );
+    const source = normalizeId(dto.source) || 'details';
 
-    return { success: true, id: saved.id };
+    // The details screen is recorded twice per open today: once by the mobile
+    // `/activity/viewed` call and once by the details gRPC read itself. Collapse
+    // repeats of the same listing by the same identity so view counts mean
+    // "a user looked at this" instead of "two requests arrived".
+    const recent = await this.viewRepo.findOne({
+      where: {
+        propertyId: property.id,
+        createdAt: Between(new Date(Date.now() - 5 * 60_000), new Date()),
+        ...(deviceId ? { deviceId } : { customerId }),
+      },
+      order: { createdAt: 'DESC' },
+    });
+
+    let savedId = recent?.id;
+    if (!recent) {
+      const saved = await this.viewRepo.save(
+        this.viewRepo.create({
+          propertyId: property.id,
+          deviceId: deviceId || null,
+          customerId: customerId || null,
+          source,
+          title: property.title,
+          propertyType: property.propertyType,
+          listingKind: listing.listingType,
+          location: property.location,
+          subCounty: property.subCounty,
+          district: property.district,
+          lat: listing.lat,
+          lng: listing.lon,
+          bedrooms: property.bedrooms,
+          bathrooms: property.bathrooms,
+          measurement: property.measurement,
+          areaSqm: property.areaSqm,
+          price: property.price,
+        }),
+      );
+      savedId = saved.id;
+    }
+
+    await this.sessions.recordOnce({
+      deviceId: deviceId || null,
+      customerId: customerId || null,
+      city: property.district,
+      area: property.subCounty || property.location,
+      event: { stage: 'details_view', propertyId: property.id, metadata: { source } },
+      windowMinutes: 10,
+    });
+
+    return { success: true, id: savedId, deduplicated: Boolean(recent) };
   }
 
   async enrichSearchDto<T extends { deviceId?: string; listingKind?: string; hasVideoTour?: boolean }>(dto: T): Promise<T & RecordSearchActivityDto> {

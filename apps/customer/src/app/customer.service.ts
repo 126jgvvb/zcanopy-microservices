@@ -11,7 +11,7 @@ import { randomUUID } from 'crypto';
 import { CustomerEntity } from './entity/customer.entity';
 import { CustomerOtpEntity } from './entity/customer-otp.entity';
 import { CustomerMessageEntity } from './entity/customer-message.entity';
-import { CustomerNotificationEntity } from './entity/customer-notification.entity';
+import { NotificationInboxService } from './notification-inbox.service';
 import type { ClientGrpc as ClientGrpcType } from '@nestjs/microservices';
 
 export interface JwtCustomerPayload {
@@ -55,12 +55,11 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
     private readonly otpRepo: Repository<CustomerOtpEntity>,
     @InjectRepository(CustomerMessageEntity)
     private readonly messageRepo: Repository<CustomerMessageEntity>,
-    @InjectRepository(CustomerNotificationEntity)
-    private readonly notificationRepo: Repository<CustomerNotificationEntity>,
     @Inject('AUTH_CLIENT') private readonly authClient: ClientGrpcType,
     @Inject('PROPERTY_CLIENT') private readonly propertyClient: ClientGrpcType,
     @Inject('PAYMENT_CLIENT') private readonly paymentClient: ClientGrpcType,
     @Inject('NOTIFICATION_CLIENT') private readonly notificationClient: ClientProxy,
+    private readonly inbox: NotificationInboxService,
     private readonly jwtService: JwtService,
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
@@ -75,18 +74,31 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
     this.redis = new Redis({ host, port, password, db, connectTimeout: 10000, retryStrategy: (times) => Math.min(times * 500, 5000), maxRetriesPerRequest: 10, keepAlive: 60 });
     this.redisSubscriber = new Redis({ host, port, password, db, connectTimeout: 10000, retryStrategy: (times) => Math.min(times * 500, 5000), maxRetriesPerRequest: 10, keepAlive: 60 });
 
-    this.redisSubscriber.subscribe('broker_property_created', (err) => {
-      if (err) this.logger.error('Failed to subscribe to broker_property_created', err);
+    // 'broker_property_created' used to be consumed here for a "new listing
+    // matches your search" fan-out. That path only ever emailed, emitted onto a
+    // channel nothing subscribed to, and compared filters with substring
+    // matching. It is replaced by the property service's OpportunityModule,
+    // which scores demand with the real matching engine and delivers to both
+    // the inbox and the device.
+    this.redisSubscriber.subscribe('fcm_tokens_invalid', (err) => {
+      if (err) this.logger.error('Failed to subscribe to fcm_tokens_invalid', err);
     });
 
     this.redisSubscriber.on('message', (channel, message) => {
-      if (channel === 'broker_property_created') {
-        try {
-          const data = JSON.parse(message);
-          this.handlePropertyCreatedForCustomerSearchMatch(data);
-        } catch (err) {
-          this.logger.error(`Failed to handle broker_property_created: ${(err as Error).message}`);
+      if (channel !== 'fcm_tokens_invalid') return;
+      // FCM told us these registrations are gone; drop them so pushes stop
+      // burning requests on dead tokens.
+      try {
+        const data = JSON.parse(message);
+        const tokens = Array.isArray(data.tokens) ? data.tokens.map(String) : [];
+        if (tokens.length) {
+          this.inbox
+            .deactivateTokens(tokens, data.reason || 'fcm unregistered')
+            .then((count) => this.logger.log(`Deactivated ${count} stale customer push token(s)`))
+            .catch((err: Error) => this.logger.warn(`Token cleanup failed: ${err.message}`));
         }
+      } catch (err) {
+        this.logger.error(`Failed to handle fcm_tokens_invalid: ${(err as Error).message}`);
       }
     });
 
@@ -544,45 +556,15 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
 
   async getNotifications(customerId: string, page = 1, limit = 20): Promise<{ notifications: any[]; total: number; unreadCount: number }> {
     this.logger.log(`[Customer] getNotifications customerId=${customerId} page=${page} limit=${limit}`);
-    try {
-      const [notifications, total] = await this.notificationRepo.findAndCount({
-        where: { customerId },
-        order: { createdAt: 'DESC' },
-        skip: (page - 1) * limit,
-        take: limit,
-      });
-
-      const unreadCount = await this.notificationRepo.count({ where: { customerId, isRead: false } });
-
-      this.logger.log(`[Customer] getNotifications result count=${notifications.length} total=${total} unreadCount=${unreadCount}`);
-      return {
-        notifications: notifications.map(n => ({ id: n.id, title: n.title, body: n.body, type: n.type, isRead: n.isRead, createdAt: n.createdAt, readAt: n.readAt })),
-        total,
-        unreadCount,
-      };
-    } catch (err) {
-      this.logger.error(`[Customer] getNotifications FAILED for customer ${customerId}:`, err);
-      return { notifications: [], total: 0, unreadCount: 0 };
-    }
+    // Delegated so the REST, gRPC and device-scoped paths share one query and
+    // one payload shape (dataJson/propertyId/imageUrl now reach the client).
+    return this.inbox.list({ customerId }, page, limit);
   }
 
-  async createNotification(dto: { customerId: string; title: string; body: string; type?: string; dataJson?: string }): Promise<{ success: boolean; message: string }> {
+  async createNotification(dto: { customerId?: string; deviceId?: string; title: string; body: string; type?: string; dataJson?: string }): Promise<{ success: boolean; message: string }> {
     this.logger.log(`[Customer] createNotification customerId=${dto.customerId} title=${dto.title} type=${dto.type}`);
-    if (!dto.customerId) {
-      this.logger.warn('[Customer] createNotification skipped because customerId is missing');
-      return { success: false, message: 'customerId is required' };
-    }
     try {
-      const notification = this.notificationRepo.create({
-        customerId: dto.customerId,
-        title: dto.title,
-        body: dto.body,
-        type: dto.type || 'general',
-        dataJson: dto.dataJson,
-      });
-      const saved = await this.notificationRepo.save(notification);
-      this.logger.log(`[Customer] createNotification SAVED id=${saved.id} customerId=${dto.customerId}`);
-      return { success: true, message: 'Notification created' };
+      return await this.inbox.create(dto);
     } catch (err) {
       this.logger.error(`[Customer] createNotification FAILED for customer ${dto.customerId}:`, err);
       throw err;
@@ -826,91 +808,6 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       this.logger.error(`Failed to search properties for customer ${dto.customerId}:`, err);
       throw new BadRequestException('Failed to search properties');
-    }
-  }
-
-  async handlePropertyCreatedForCustomerSearchMatch(data: any): Promise<void> {
-    try {
-      if (!data || !data.brokerCode || !data.propertyId) {
-        return;
-      }
-
-      const propertyService = this.propertyClient.getService<any>('PropertyService');
-      const result = await lastValueFrom(
-        propertyService.GetZeroResultSearches({ page: 1, limit: 100 }).pipe(timeout(5000)),
-      ) as any;
-
-      const searches = result.searches || [];
-      for (const search of searches) {
-        if (!search.customerId) {
-          continue;
-        }
-        const matches = this.doesPropertyMatchSearch(data, search);
-        if (matches) {
-          await this.sendNewPropertyMatchNotification(search, data);
-        }
-      }
-    } catch (err) {
-      this.logger.error(`Failed to handle property created for search match: ${(err as Error).message}`);
-    }
-  }
-
-  private doesPropertyMatchSearch(property: any, search: any): boolean {
-    if (search.propertyType && property.propertyType && search.propertyType !== property.propertyType) {
-      return false;
-    }
-
-    if (search.minPrice > 0 && property.price != null && Number(property.price) < search.minPrice) {
-      return false;
-    }
-
-    if (search.maxPrice > 0 && property.price != null && Number(property.price) > search.maxPrice) {
-      return false;
-    }
-
-    if (search.location && property.location && !property.location.toLowerCase().includes(search.location.toLowerCase())) {
-      return false;
-    }
-
-    if (search.query && property.title && !property.title.toLowerCase().includes(search.query.toLowerCase())) {
-      return false;
-    }
-
-    return true;
-  }
-
-  private async sendNewPropertyMatchNotification(search: any, property: any): Promise<void> {
-    try {
-      const customer = await this.customerRepo.findOne({ where: { id: search.customerId } });
-      if (!customer || !customer.email) {
-        return;
-      }
-
-      const notification = this.notificationRepo.create({
-        customerId: customer.id,
-        title: 'New property matching your search',
-        body: `A new property "${property.title}" has been listed that matches your search criteria.`,
-        type: 'new_property_match',
-        dataJson: JSON.stringify({ propertyId: property.propertyId, propertyTitle: property.title, searchId: search.id }),
-      });
-      await this.notificationRepo.save(notification);
-
-      await this.notificationClient.send('send_email_otp', {
-        email: customer.email,
-        subject: 'New property matching your search',
-        html: `<p>A new property matching your saved search has been listed.</p><p><strong>${property.title}</strong></p><p>Location: ${property.location || 'N/A'}</p>`,
-      });
-
-      if (customer.fcmToken) {
-        await this.notificationClient.send('send_fcm_notification', {
-          fcmToken: customer.fcmToken,
-          title: 'New property match',
-          body: `A new property matching your search has been listed: ${property.title}`,
-          data: { type: 'new_property_match', propertyId: property.propertyId, searchId: search.id },
-        });
-      }
-    } catch (err) {
-      this.logger.error(`Failed to send new property match notification: ${(err as Error).message}`);
     }
   }
 

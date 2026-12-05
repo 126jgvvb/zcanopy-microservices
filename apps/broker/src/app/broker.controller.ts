@@ -218,6 +218,18 @@ export class BrokerController {
     return this.brokerService.reverseBookingEscrow(dto);
   }
 
+  @GrpcMethod('BrokerService', 'GetBrokerFcmTokens')
+  async getBrokerFcmTokens(dto: { brokerCode: string }) {
+    const tokens = await this.brokerService.getBrokerFcmTokens(dto?.brokerCode || '');
+    return { tokens, count: tokens.length };
+  }
+
+  @GrpcMethod('BrokerService', 'DeactivateBrokerFcmTokens')
+  async deactivateBrokerFcmTokens(dto: { tokens?: string[]; reason?: string }) {
+    const deactivated = await this.brokerService.deactivateBrokerFcmTokens(dto?.tokens || [], dto?.reason);
+    return { success: true, deactivated };
+  }
+
   @GrpcMethod('BrokerService','SaveBrokerFcmToken')
   async saveBrokerFcmToken(dto: { brokerCode: string; fcmToken: string; deviceId?: string }) {
     this.logger.log(`SaveBrokerFcmToken called for ${dto.brokerCode}`);
