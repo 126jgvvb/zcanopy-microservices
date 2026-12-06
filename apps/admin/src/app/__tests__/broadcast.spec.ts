@@ -19,6 +19,7 @@ interface Options {
 
 function harness(options: Options = {}) {
   const broadcastRows: Array<Record<string, unknown>> = [];
+  const updates: Array<Record<string, unknown>> = [];
   const recipientRows: Array<Record<string, unknown>> = [];
   const emitted: Array<{ channel: string; payload: Record<string, unknown> }> = [];
 
@@ -45,7 +46,10 @@ function harness(options: Options = {}) {
     }),
     find: jest.fn(async () => [] as unknown[]),
     findOne: jest.fn(async () => null),
-    update: jest.fn(async () => ({ affected: 1 })),
+    update: jest.fn(async (_criteria: unknown, patch: Record<string, unknown>) => {
+      updates.push(patch);
+      return { affected: 1 };
+    }),
   };
 
   const recipients = {
@@ -53,7 +57,9 @@ function harness(options: Options = {}) {
     metadata: { tableName: 'notification_recipients' },
     query: jest.fn(async () => [] as unknown[]),
     update: jest.fn(async () => ({ affected: 1 })),
-    count: jest.fn(async () => 0),
+    // createBroadcast re-counts and then loads the queue it just inserted.
+    count: jest.fn(async () => recipientRows.length),
+    find: jest.fn(async () => recipientRows.slice()),
     createQueryBuilder: () => {
       const qb: Record<string, unknown> = {
         select: () => qb,
@@ -90,7 +96,15 @@ function harness(options: Options = {}) {
       getAllCustomers: ({ page }: { page: number }) =>
         of({ customers: page === 1 ? options.customers ?? [] : [] }),
       GetProfile: ({ customerId }: { customerId: string }) =>
-        of({ customer: { id: customerId, email: `${customerId}@example.com`, firstName: 'Pick', lastName: 'ed' } }),
+        of({
+          customer: {
+            id: customerId,
+            email: `${customerId}@example.com`,
+            firstName: 'Pick',
+            lastName: 'ed',
+            phoneNumber: '+256700112233',
+          },
+        }),
       CreateNotification: (payload: Record<string, unknown>) => {
         if (options.inboxThrows) throw new Error('inbox write failed');
         emitted.push({ channel: 'CreateNotification', payload });
@@ -133,7 +147,7 @@ function harness(options: Options = {}) {
     notificationClient as never,
   );
   // onModuleInit is not called, so no Redis/timer is created.
-  return { service, broadcasts, recipients, emitted, broadcastRows, recipientRows };
+  return { service, broadcasts, recipients, emitted, broadcastRows, recipientRows, updates };
 }
 
 describe('broadcast validation', () => {
@@ -151,8 +165,57 @@ describe('broadcast validation', () => {
     ).rejects.toThrow(/audience must be one of/);
   });
 
-  it('blocks SMS fan-out to a category but allows a short individual list', async () => {
-    const { service } = harness();
+
+});
+
+describe('audience expansion', () => {
+  it('marks an "all" broadcast expanded once both streams run out', async () => {
+    const { service, broadcasts, recipientRows, emitted, updates } = harness({
+      customers: [{ id: '1', email: 'a@b.c', firstName: 'A' }],
+      brokers: [{ brokerCode: 'BR1', email: 'x@y.z' }],
+    });
+
+    const created = await service.createBroadcast({
+      title: 'Hello',
+      body: 'Body',
+      audience: 'all',
+      channels: ['inbox', 'email'],
+    });
+
+    // Both audiences are under one page, so expansion must finish and the
+    // recipients must have been delivered inside this same call — no ticker.
+    expect(created.recipients).toBe(2);
+    expect(recipientRows.map((row) => row.recipientKey)).toEqual(['customer:1', 'broker:BR1']);
+    expect(created.delivered).toBeGreaterThan(0);
+    expect(emitted.map((row) => row.channel)).toContain('send_admin_message_email');
+    const last = updates[updates.length - 1];
+    expect(last.status).toBe('completed');
+  });
+
+  it('delivers inline without waiting for a dispatcher tick', async () => {
+    const { service, emitted } = harness({
+      customers: [{ id: '482913', email: 'a@b.c', firstName: 'A', phoneNumber: '+256700' }],
+    });
+
+    const result = await service.createBroadcast({
+      title: 'Instant',
+      body: 'Body',
+      audience: 'customers',
+      channels: ['inbox', 'push', 'email'],
+    });
+
+    expect(result.async).toBe(false);
+    expect(result.recipients).toBe(1);
+    expect(result.delivered).toBe(1);
+    expect(result.items[0].status).toBe('sent');
+    const channels = emitted.map((row) => row.channel);
+    expect(channels).toContain('CreateNotification');
+    expect(channels).toContain('send_fcm_notification');
+    expect(channels).toContain('send_admin_message_email');
+  });
+
+  it('refuses SMS fan-out to a category but delivers it to a short individual list', async () => {
+    const { service, emitted } = harness();
     await expect(
       service.createBroadcast({ title: 'x', body: 'y', audience: 'customers', channels: ['sms'] }),
     ).rejects.toThrow(/SMS can only be sent to at most/);
@@ -165,38 +228,47 @@ describe('broadcast validation', () => {
       targets: { customers: ['482913'] },
     });
     expect(ok.success).toBe(true);
+    expect(ok.delivered).toBe(1);
+    expect(emitted.map((row) => row.channel)).toContain('send_admin_message_sms');
   });
-});
 
-describe('audience expansion', () => {
-  it('marks an "all" broadcast expanded once both streams run out', async () => {
-    const { service, broadcasts } = harness({
-      customers: [{ id: '1', email: 'a@b.c', firstName: 'A' }],
-      brokers: [{ brokerCode: 'BR1', email: 'x@y.z' }],
+  it('reports per-channel failure for each recipient', async () => {
+    const { service } = harness({
+      customers: [{ id: '482913', email: 'a@b.c', phoneNumber: '+256700' }],
+      inboxThrows: true,
     });
 
-    const created = await service.createBroadcast({
-      title: 'Hello',
+    const result = await service.createBroadcast({
+      title: 'Partial',
       body: 'Body',
-      audience: 'all',
+      audience: 'customers',
       channels: ['inbox', 'email'],
     });
-    expect(created.success).toBe(true);
 
-    const row = broadcasts.save.mock.calls[0][0] as NotificationBroadcastEntity;
-    // First pass consumes page 1 of each audience (both under the page size).
-    await (service as unknown as { expand: (b: NotificationBroadcastEntity) => Promise<number> }).expand(row);
+    expect(result.delivered).toBe(0);
+    expect(result.partial).toBe(1);
+    expect(result.items[0].status).toBe('partial');
+    expect(result.items[0].channels.inbox.ok).toBe(false);
+    expect(result.items[0].channels.email.ok).toBe(true);
+    expect(result.items[0].error).toContain('inbox');
+  });
 
-    expect(row.customersDone).toBe(true);
-    expect(row.brokersDone).toBe(true);
-    expect(row.expanded).toBe(true);
-    expect(row.recipientTotal).toBe(2);
+  it('honours the background opt-out', async () => {
+    const { service, emitted } = harness({
+      customers: Array.from({ length: 600 }, (_, index) => ({ id: `c${index}`, email: `u${index}@b.c` })),
+    });
 
-    // Regression guard: a second pass must add nothing, otherwise the broadcast
-    // would re-expand page 1 forever and never reach 'completed'.
-    const second = await (service as unknown as { expand: (b: NotificationBroadcastEntity) => Promise<number> }).expand(row);
-    expect(second).toBe(0);
-    expect(row.expanded).toBe(true);
+    const result = await service.createBroadcast({
+      title: 'Big',
+      body: 'Body',
+      audience: 'customers',
+      channels: ['email'],
+      async: true,
+    });
+
+    expect(result.async).toBe(true);
+    expect(result.recipients).toBeGreaterThan(500);
+    expect(emitted).toHaveLength(0);
   });
 
   it('keeps paging when a full page comes back', async () => {
@@ -204,16 +276,19 @@ describe('audience expansion', () => {
     const { service, broadcasts } = harness({ customers: many, brokers: [] });
 
     await service.createBroadcast({ title: 'Hi', body: 'B', audience: 'customers', channels: ['email'] });
-    const row = broadcasts.save.mock.calls[0][0] as NotificationBroadcastEntity;
-    const expand = (service as unknown as { expand: (b: NotificationBroadcastEntity) => Promise<number> }).expand.bind(service);
+    const result = await service.createBroadcast({
+      title: 'Paged',
+      body: 'Body',
+      audience: 'customers',
+      channels: ['email'],
+    });
 
-    await expand(row);
-    expect(row.expanded).toBe(false);
-    expect(row.customerPage).toBe(1);
-
-    await expand(row);
-    expect(row.expanded).toBe(true);
+    // Page 1 is full, page 2 comes back short, so expansion must advance the
+    // cursor and terminate instead of re-reading page 1 forever.
+    const row = broadcasts.save.mock.calls[broadcasts.save.mock.calls.length - 1][0] as NotificationBroadcastEntity;
     expect(row.customerPage).toBe(2);
+    expect(row.expanded).toBe(true);
+    expect(result.recipients).toBeGreaterThanOrEqual(200);
   });
 
   it('queues individuals immediately with resolved contact details', async () => {
@@ -229,6 +304,8 @@ describe('audience expansion', () => {
     expect(result.recipients).toBe(2);
     expect(recipientRows.map((row) => row.recipientKey)).toEqual(['customer:482913', 'broker:BR9']);
     expect(recipientRows[0].email).toBe('482913@example.com');
+    // individuals go out immediately too
+    expect(result.delivered + result.partial + result.failed).toBe(2);
   });
 });
 
@@ -275,7 +352,7 @@ describe('per-recipient channel isolation', () => {
 
     const update = recipients.update.mock.calls[0][1] as Record<string, unknown>;
     expect(update.status).toBe('partial');
-    expect(update.lastError).toBe('inbox');
+    expect(String(update.lastError)).toContain('inbox');
   });
 
   it('still delivers the inbox when the push publisher is down', async () => {

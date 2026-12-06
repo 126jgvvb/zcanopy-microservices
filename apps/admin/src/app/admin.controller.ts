@@ -379,8 +379,24 @@ export class AdminController {
       channels = dto.channels.map(String);
     }
 
-    const result = await this.broadcasts.createBroadcast({ ...dto, targets, channels });
-    return { success: true, broadcastId: result.id, recipients: result.recipients, channelsJson: JSON.stringify(result.channels) };
+    const result = await this.broadcasts.createBroadcast({
+      ...dto,
+      targets,
+      channels,
+      async: Boolean(dto.runAsync ?? dto.async),
+    });
+    return {
+      success: result.success,
+      broadcastId: result.id,
+      recipients: result.recipients,
+      channelsJson: JSON.stringify(result.channels),
+      delivered: result.delivered,
+      partial: result.partial,
+      failed: result.failed,
+      skipped: result.skipped,
+      asyncMode: result.async,
+      itemsJson: JSON.stringify(result.items),
+    };
   }
 
   @GrpcMethod('AdminService', 'GetNotificationBroadcasts')

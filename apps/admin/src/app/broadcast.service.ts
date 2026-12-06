@@ -29,8 +29,19 @@ export interface CreateBroadcastDto {
   imageUrl?: string;
   deepLink?: string;
   dryRun?: boolean;
+  /** Opt out of inline delivery for very large audiences. */
+  async?: boolean;
   createdById?: string;
   createdByEmail?: string;
+}
+
+/** One line per recipient, returned to the dashboard so failures are visible. */
+export interface BroadcastItemResult {
+  recipientKey: string;
+  name: string;
+  status: string;
+  channels: Record<string, { ok: boolean; detail?: string }>;
+  error: string;
 }
 
 const AUDIENCES = ['all', 'customers', 'brokers', 'individuals'];
@@ -99,6 +110,12 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     }
 
     const seconds = envInt('BROADCAST_TICK_SECONDS', 20);
+    // Recovery first: a pod that restarted mid-batch used to leave every claimed
+    // recipient stuck in 'processing' forever, which is exactly what "all showing
+    // processing, none delivered" looks like. Nothing depends on the ticker for
+    // normal delivery now — sends happen inline in the request.
+    await this.recoverStalled();
+
     this.timer = setInterval(() => {
       this.tick().catch((err: Error) => this.logger.error(`Broadcast tick failed: ${err.message}`));
     }, seconds * 1000);
@@ -111,9 +128,29 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
 
   // ------------------------------------------------------------------ API
 
+  /**
+   * Creates a broadcast and, by default, **delivers it before returning**.
+   *
+   * The previous design only wrote a queue row and waited for a ticker, which
+   * meant (a) nothing appeared to happen, (b) a pod restart mid-batch left every
+   * recipient stuck in 'processing' with no recovery path, and (c) failures never
+   * reached the admin. Delivery is now inline, chunked for memory, and every
+   * recipient's per-channel outcome comes back in the response.
+   */
   async createBroadcast(
     dto: CreateBroadcastDto,
-  ): Promise<{ success: boolean; id: string; recipients: number; channels: BroadcastChannel[]; expanded: boolean }> {
+  ): Promise<{
+    success: boolean;
+    id: string;
+    recipients: number;
+    channels: BroadcastChannel[];
+    delivered: number;
+    partial: number;
+    failed: number;
+    skipped: number;
+    async: boolean;
+    items: BroadcastItemResult[];
+  }> {
     const title = String(dto.title ?? '').trim();
     const body = String(dto.body ?? '').trim();
     if (!title || !body) throw new BadRequestException('title and body are required');
@@ -150,7 +187,8 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
           customers: this.unique((targets.customers ?? []).map(String)),
           brokers: this.unique((targets.brokers ?? []).map(String)),
         }),
-        status: 'queued',
+        status: 'running',
+        startedAt: new Date(),
         dryRun: Boolean(dto.dryRun),
         imageUrl: String(dto.imageUrl ?? '').trim(),
         deepLink: String(dto.deepLink ?? '').trim(),
@@ -159,28 +197,143 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
       }),
     );
 
-    // Individuals are cheap and expected to be visible immediately; category
-    // audiences are expanded by the dispatcher in pages.
-    let queued = 0;
-    if (audience === 'individuals') {
-      queued = await this.expandIndividuals(row);
-      row.expanded = true;
-      row.recipientTotal = queued;
-      await this.broadcasts.save(row);
+    // Expand the whole audience now — this is the same paging the ticker used,
+    // just driven by the request instead of a future tick.
+    const expandStart = Date.now();
+    while (!row.expanded) {
+      await this.expand(row);
+      if (Date.now() - expandStart > envInt('BROADCAST_EXPAND_BUDGET_MS', 20_000)) {
+        this.logger.warn(`Broadcast ${row.id}: expansion budget reached at ${row.recipientTotal} recipients`);
+        break;
+      }
+    }
+    row.recipientTotal = await this.recipients.count({ where: { broadcastId: row.id } });
+    await this.broadcasts.save(row);
+
+    const queued = await this.recipients.find({
+      where: { broadcastId: row.id, status: In(['pending', 'processing']) },
+      take: envInt('BROADCAST_MAX_RECIPIENTS', 25_000),
+    });
+
+    // opt-in background mode for genuinely huge sends
+    if (dto.async && queued.length > envInt('BROADCAST_SYNC_LIMIT', 500)) {
+      this.logger.log(`Broadcast ${row.id}: ${queued.length} recipients left queued for the dispatcher`);
+      return {
+        success: true,
+        id: row.id,
+        recipients: row.recipientTotal,
+        channels,
+        delivered: 0,
+        partial: 0,
+        failed: 0,
+        skipped: row.dryRun ? queued.length : 0,
+        async: true,
+        items: [],
+      };
     }
 
-    // Category audiences expand on the dispatcher's first pass, so `queued` is
-    // 0 here by design. Returning the audience label stops the dashboard from
-    // reading "0 recipients" as a failed send.
-    const estimate =
-      audience === 'individuals'
-        ? individualCount
-        : queued || (await this.estimateAudience(audience));
+    const outcome = await this.deliverNow(row, queued, channels);
+
+    return {
+      success: outcome.failed === 0,
+      id: row.id,
+      recipients: row.recipientTotal,
+      channels,
+      ...outcome,
+      async: false,
+    };
+  }
+
+  /**
+   * Delivers every recipient inline in bounded chunks. Concurrency is capped so a
+   * large audience cannot exhaust the Postgres pool or the container heap, and one
+   * recipient's failure can never abort the batch.
+   */
+  private async deliverNow(
+    broadcast: NotificationBroadcastEntity,
+    rows: NotificationRecipientEntity[],
+    channels: BroadcastChannel[],
+  ): Promise<{ delivered: number; partial: number; failed: number; skipped: number; items: BroadcastItemResult[] }> {
+    const concurrency = envInt('BROADCAST_CONCURRENCY', 10);
+    const summary = { delivered: 0, partial: 0, failed: 0, skipped: 0, items: [] as BroadcastItemResult[] };
+
+    if (broadcast.dryRun) {
+      summary.skipped = rows.length;
+      summary.items = rows.map((row) => ({
+        recipientKey: row.recipientKey,
+        name: row.name,
+        status: 'would-send',
+        channels: {},
+        error: '',
+      }));
+      await this.broadcasts.update(
+        { id: broadcast.id },
+        { status: 'completed', completedAt: new Date(), skippedCount: rows.length },
+      );
+      this.logger.log(`Broadcast ${broadcast.id} dry run: ${rows.length} recipient(s) resolved, nothing sent`);
+      return summary;
+    }
+
+    for (let index = 0; index < rows.length; index += concurrency) {
+      const chunk = rows.slice(index, index + concurrency);
+      const results = await Promise.allSettled(chunk.map((row) => this.dispatch(broadcast, row, channels)));
+
+      results.forEach((result, i) => {
+        const row = chunk[i];
+        if (result.status === 'fulfilled') {
+          const report = result.value;
+          if (report.status === 'sent') summary.delivered += 1;
+          else if (report.status === 'partial') summary.partial += 1;
+          else summary.failed += 1;
+          summary.items.push({
+            recipientKey: row.recipientKey,
+            name: row.name,
+            status: report.status,
+            channels: report.outcomes,
+            error: report.error,
+          });
+          return;
+        }
+
+        // A crash inside dispatch must still leave a usable record.
+        summary.failed += 1;
+        summary.items.push({
+          recipientKey: row.recipientKey,
+          name: row.name,
+          status: 'failed',
+          channels: {},
+          error: (result.reason as Error)?.message || 'unknown error',
+        });
+        this.recipients
+          .update({ id: row.id }, { status: 'failed', lastError: (result.reason as Error)?.message ?? 'crash' })
+          .catch(() => undefined);
+      });
+    }
+
+    await this.broadcasts
+      .update(
+        { id: broadcast.id },
+        {
+          status: 'completed',
+          completedAt: new Date(),
+          expanded: true,
+          sentCount: summary.delivered,
+          failedCount: summary.failed,
+          skippedCount: summary.skipped,
+          countersJson: JSON.stringify({
+            sent: summary.delivered,
+            partial: summary.partial,
+            failed: summary.failed,
+            channels: channels.join(','),
+          }),
+        },
+      )
+      .catch((err: Error) => this.logger.warn(`Broadcast ledger update failed: ${err.message}`));
 
     this.logger.log(
-      `Broadcast ${row.id} created audience=${audience} channels=${channels.join(',')} recipients~=${estimate} queuedNow=${queued}${row.dryRun ? ' (dry run)' : ''}`,
+      `Broadcast ${broadcast.id} delivered inline: sent=${summary.delivered} partial=${summary.partial} failed=${summary.failed} of ${rows.length}`,
     );
-    return { success: true, id: row.id, recipients: estimate, channels, expanded: audience === 'individuals' };
+    return summary;
   }
 
   private normalizeChannels(input?: string[], audience = 'all', individualCount = 0): BroadcastChannel[] {
@@ -323,38 +476,95 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Puts rows stuck in 'processing' back in play: claimed but never finished
+   * (restart, crash, timeout) after a grace period. Bounded attempts so a
+   * genuinely poison recipient eventually stops retrying.
+   */
+  async recoverStalled(): Promise<number> {
+    const graceMinutes = envInt('BROADCAST_STALL_GRACE_MINUTES', 3);
+    const cutoff = new Date(Date.now() - graceMinutes * 60_000);
+    const maxAttempts = envInt('BROADCAST_MAX_ATTEMPTS', 5);
+
+    try {
+      const stalled = await this.recipients
+        .createQueryBuilder()
+        .update(NotificationRecipientEntity)
+        .set({
+          status: 'pending',
+          lastError: 'requeued after a stalled dispatch',
+          nextAttemptAt: new Date(),
+        })
+        .where("status = 'processing'")
+        .andWhere('"updatedAt" < :cutoff', { cutoff })
+        .andWhere('"attemptCount" < :maxAttempts', { maxAttempts })
+        .execute();
+
+      const abandoned = await this.recipients
+        .createQueryBuilder()
+        .update(NotificationRecipientEntity)
+        .set({ status: 'failed', lastError: 'gave up after repeated stalled attempts' })
+        .where("status = 'processing'")
+        .andWhere('"attemptCount" >= :maxAttempts', { maxAttempts })
+        .execute();
+
+      const requeued = Number(stalled.affected ?? 0);
+      const given = Number(abandoned.affected ?? 0);
+      if (requeued || given) {
+        this.logger.warn(`Recovered ${requeued} stalled recipient(s); gave up on ${given}`);
+        await this.reapOrphanBroadcasts();
+      }
+      return requeued;
+    } catch (err) {
+      this.logger.warn(`Stalled-recipient recovery skipped: ${(err as Error).message}`);
+      return 0;
+    }
+  }
+
+  /** Any broadcast whose recipients are all finished gets closed out. */
+  private async reapOrphanBroadcasts(): Promise<void> {
+    const open = await this.broadcasts.find({
+      where: { status: In(['running', 'queued']) },
+      order: { createdAt: 'DESC' },
+      take: 20,
+    });
+    await this.finalise(open.map((row) => row.id));
+  }
+
   async tick(): Promise<Record<string, unknown>> {
     if (this.running) return { skipped: 'already-running' };
     if (!(await this.acquireLease())) return { skipped: 'leased' };
 
     this.running = true;
-    const deadline = Date.now() + envInt('BROADCAST_TICK_BUDGET_MS', 25_000);
-    let expanded = 0;
+    let recovered = 0;
     let dispatched = 0;
 
     try {
-      const active = await this.broadcasts.find({
+      recovered = await this.recoverStalled();
+
+      // Only explicitly-async broadcasts are drained here; normal sends were
+      // delivered inside the create request.
+      const pending = await this.broadcasts.find({
         where: { status: In(['queued', 'running']) },
         order: { createdAt: 'ASC' },
         take: 10,
       });
 
-      for (const broadcast of active) {
-        if (Date.now() > deadline) break;
+      for (const broadcast of pending) {
         try {
-          if (!broadcast.expanded) expanded += await this.expand(broadcast);
-          broadcast.status = 'running';
+          if (!broadcast.expanded) await this.expand(broadcast);
           if (!broadcast.startedAt) broadcast.startedAt = new Date();
+          broadcast.status = 'running';
           await this.broadcasts.save(broadcast);
           dispatched += await this.drain(broadcast);
         } catch (err) {
-          // One broken broadcast must not stall the queue behind it.
           this.logger.error(`Broadcast ${broadcast.id} pass failed: ${(err as Error).message}`);
         }
       }
 
-      await this.finalise(active.map((row) => row.id));
-      return { broadcasts: active.length, expanded, dispatched };
+      await this.finalise(pending.map((row) => row.id));
+      if (recovered || dispatched) this.logger.log(`Broadcast sweep recovered=${recovered} dispatched=${dispatched}`);
+      return { recovered, dispatched, broadcasts: pending.length };
     } finally {
       this.running = false;
       await this.releaseLease();
@@ -482,32 +692,6 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
 
     if (rows.length) await this.insertIgnore(rows);
     return { added: rows.length, exhausted: brokers.length < PAGE_SIZE };
-  }
-
-  /** Cheap head-count so the UI can say how many people a category will reach. */
-  private async estimateAudience(audience: string): Promise<number> {
-    let total = 0;
-    if (audience === 'all' || audience === 'customers') {
-      try {
-        const response: any = await firstValueFrom(
-          this.customerClient.getService('CustomerService').getAllCustomers({ page: 1, limit: 1 }).pipe(timeout(6000)),
-        );
-        total += Number(response?.total ?? 0);
-      } catch {
-        /* left at 0; the ledger shows the real number once expanded */
-      }
-    }
-    if (audience === 'all' || audience === 'brokers') {
-      try {
-        const response: any = await firstValueFrom(
-          this.brokerClient.getService('BrokerService').GetAllBrokers({ page: 1, limit: 1 }).pipe(timeout(6000)),
-        );
-        total += Number(response?.total ?? 0);
-      } catch {
-        /* same */
-      }
-    }
-    return total;
   }
 
   private async expandIndividuals(broadcast: NotificationBroadcastEntity): Promise<number> {
@@ -672,7 +856,11 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     broadcast: NotificationBroadcastEntity,
     recipient: NotificationRecipientEntity,
     channels: BroadcastChannel[],
-  ): Promise<void> {
+  ): Promise<{
+    status: 'sent' | 'partial' | 'failed';
+    outcomes: Record<string, { ok: boolean; detail?: string }>;
+    error: string;
+  }> {
     const isBroker = recipient.recipientType === 'broker';
     const dataJson = JSON.stringify({
       broadcastId: broadcast.id,
@@ -772,6 +960,14 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     );
 
     const status = report.allOk ? 'sent' : report.anyOk ? 'partial' : 'failed';
+    const error =
+      status === 'sent'
+        ? ''
+        : Object.entries(report.outcomes)
+            .filter(([, outcome]) => !outcome.ok)
+            .map(([name, outcome]) => `${name}: ${outcome.detail || 'failed'}`)
+            .join(' | ');
+
     await this.recipients
       .update(
         { id: recipient.id },
@@ -779,11 +975,13 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
           status,
           dispatchedAt: new Date(),
           channelsJson: JSON.stringify(report.outcomes),
-          lastError: status === 'sent' ? '' : report.failed.join(','),
+          lastError: error,
           nextAttemptAt: new Date(Date.now() + 5 * 60_000),
         },
       )
       .catch((err: Error) => this.logger.warn(`Recipient ledger update failed: ${err.message}`));
+
+    return { status, outcomes: report.outcomes, error };
   }
 
   private async customerTokens(customerId: string): Promise<string[]> {

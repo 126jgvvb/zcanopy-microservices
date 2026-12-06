@@ -871,6 +871,7 @@ message UpdateTierPriceResponse {
 }
 
 message CreateNotificationBroadcastRequest {
+  bool runAsync = 12;
   string title = 1;
   string body = 2;
   string type = 3;
@@ -889,6 +890,13 @@ message NotificationBroadcastActionResponse {
   string broadcastId = 2;
   int32 recipients = 3;
   string channelsJson = 4;
+  int32 delivered = 5;
+  int32 partial = 6;
+  int32 failed = 7;
+  int32 skipped = 8;
+  bool asyncMode = 9;
+  // Per recipient: { recipientKey, name, status, channels, error }
+  string itemsJson = 10;
 }
 
 message GetNotificationBroadcastsRequest {

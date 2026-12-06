@@ -1813,13 +1813,17 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
       createdByEmail: dto.adminUsername,
     });
 
+    const failed = result.failed + result.partial;
     return {
-      success: true,
-      sent: 0,
-      failed: 0,
+      success: result.success,
+      sent: result.delivered,
+      failed,
+      partial: result.partial,
       queued: result.recipients,
       broadcastId: result.id,
-      message: `Broadcast queued: ${result.recipients} recipient(s) on ${result.channels.join(', ')}`,
+      message: result.async
+        ? `Broadcast queued: ${result.recipients} recipient(s) on ${result.channels.join(', ')}`
+        : `Broadcast delivered: ${result.delivered} sent${result.partial ? `, ${result.partial} partial` : ''}${failed ? `, ${result.failed} failed` : ''} to ${result.recipients} recipient(s) on ${result.channels.join(', ')}`,
     };
   }
 

@@ -392,6 +392,7 @@ export class AdminController {
       dryRun: Boolean(body?.dryRun),
       createdById: String(req?.user?.id ?? req?.user?.sub ?? ''),
       createdByEmail: String(req?.user?.email ?? ''),
+      runAsync: Boolean(body?.async),
     });
   }
 
