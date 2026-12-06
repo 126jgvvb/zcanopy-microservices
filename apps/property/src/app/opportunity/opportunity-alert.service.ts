@@ -617,10 +617,12 @@ export class OpportunityAlertService implements OnModuleInit, OnModuleDestroy {
     const table = this.alertRepo.metadata.tableName;
     try {
       const rows = await this.alertRepo.query(
-        `SELECT status, lastError, COUNT(*)::int AS count
+        // Every camelCase column must be quoted or Postgres folds it to
+        // lowercase and the lookup fails.
+        `SELECT "status" AS status, "lastError" AS "lastError", COUNT(*)::int AS count
            FROM "${table}"
-          WHERE status IN ('failed', 'skipped') AND "createdAt" > NOW() - INTERVAL '7 days'
-          GROUP BY status, lastError
+          WHERE "lastError" <> '' AND "createdAt" > NOW() - INTERVAL '7 days'
+          GROUP BY "status", "lastError"
           ORDER BY count DESC
           LIMIT $1`,
         [limit],
