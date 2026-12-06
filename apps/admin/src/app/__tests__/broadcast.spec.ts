@@ -111,17 +111,17 @@ function harness(options: Options = {}) {
   };
 
   const notificationClient = {
-    emit: (channel: string, payload: Record<string, unknown>) => {
-      if (channel === 'send_admin_message_email' && options.emailThrows) throw new Error('resend unreachable');
-      if (
-        options.pushThrows &&
-        (channel === 'send_broker_fcm_notification' || channel === 'send_fcm_notification')
-      ) {
-        throw new Error('redis down');
-      }
-      emitted.push({ channel, payload });
-      return undefined;
-    },
+    emit: (channel: string, payload: Record<string, unknown>) => observableOf((() => {
+        if (channel === 'send_admin_message_email' && options.emailThrows) throw new Error('resend unreachable');
+        if (
+          options.pushThrows &&
+          (channel === 'send_broker_fcm_notification' || channel === 'send_fcm_notification')
+        ) {
+          throw new Error('redis down');
+        }
+        emitted.push({ channel, payload });
+        return undefined;
+      })()),
   };
 
   const service = new BroadcastService(

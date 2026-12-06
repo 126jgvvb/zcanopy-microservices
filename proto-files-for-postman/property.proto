@@ -79,6 +79,8 @@ service PropertyService {
   rpc RunOpportunityPipeline (RunOpportunityPipelineRequest) returns (RunOpportunityPipelineResponse);
   rpc GetCustomerDeviceSummaries (GetCustomerDeviceSummariesRequest) returns (GetCustomerDeviceSummariesResponse);
   rpc GetCustomerActivityGraph (GetCustomerActivityGraphRequest) returns (GetCustomerActivityGraphResponse);
+  rpc TriggerCustomerMatchAlerts (TriggerCustomerMatchAlertsRequest) returns (TriggerCustomerMatchAlertsResponse);
+  rpc TriggerBrokerDemandAlerts (TriggerBrokerDemandAlertsRequest) returns (TriggerBrokerDemandAlertsResponse);
 }
 
 
@@ -908,6 +910,7 @@ message GetAllCommentsRequest {
   int32 page = 1;
   int32 limit = 2;
   string propertyId = 3;
+  string brokerCode = 4;
 }
 
 message GetAllCommentsResponse {
@@ -1658,4 +1661,39 @@ message GetCustomerActivityGraphResponse {
   repeated GraphSearch searches = 5;
   repeated GraphView views = 6;
   repeated GraphEvent events = 7;
+}
+
+message TriggerCustomerMatchAlertsRequest {
+  string customerId = 1;
+  string deviceId = 2;
+  int32 limit = 3;
+  int32 minScore = 4;
+  bool dryRun = 5;
+}
+
+message TriggerCustomerMatchAlertsResponse {
+  bool success = 1;
+  string identityKey = 2;
+  int32 evaluated = 3;
+  int32 sent = 4;
+  int32 failed = 5;
+  string itemsJson = 6;
+  string message = 7;
+}
+
+message TriggerBrokerDemandAlertsRequest {
+  string brokerCode = 1;
+  int32 gapId = 2;
+  bool dryRun = 3;
+  int32 limit = 4;
+}
+
+message TriggerBrokerDemandAlertsResponse {
+  bool success = 1;
+  int32 gaps = 2;
+  int32 queued = 3;
+  int32 sent = 4;
+  int32 failed = 5;
+  string itemsJson = 6;
+  string message = 7;
 }

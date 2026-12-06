@@ -684,6 +684,7 @@ message GetInvoicesRequest {
   int32 page = 1;
   int32 limit = 2;
   string status = 3;
+  string brokerCode = 4;
 }
 
 message Invoice {

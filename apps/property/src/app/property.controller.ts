@@ -374,7 +374,7 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'GetAllComments')
-  async getAllComments(dto: { page: number; limit: number; propertyId?: string }) {
+  async getAllComments(dto: { page: number; limit: number; propertyId?: string; brokerCode?: string }) {
     this.logger.log(`Received get-all-comments request`);
     return this.propertyService.getAllComments(dto);
   }

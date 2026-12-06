@@ -2,6 +2,7 @@ import { Injectable, Logger, Inject } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
 import { ClientProxy } from '@nestjs/microservices';
+import { lastValueFrom, timeout } from 'rxjs';
 import Redis from 'ioredis';
 import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { CustomerNotificationEntity } from './entity/customer-notification.entity';
@@ -446,20 +447,27 @@ export class NotificationInboxService implements OnModuleInit, OnModuleDestroy {
         if (!tokens.length) return { success: false, message: 'no active push tokens for this identity' };
 
         const data = this.parseData(dto.dataJson);
-        await this.notificationClient.emit('send_fcm_notification', {
-          requestId: dto.requestId || inboxId,
-          tokens,
-          title: dto.title,
-          body: dto.body,
-          imageUrl: dto.imageUrl || String(data.imageUrl ?? ''),
-          badge: dto.badge ?? 1,
-          data: {
-            type: dto.type || 'property_match',
-            propertyId: String(data.propertyId ?? dto.propertyId ?? ''),
-            deepLink: String(data.deepLink ?? ''),
-            alertId: String(dto.requestId ?? ''),
-          },
-        });
+        // Wait for the publish: emit() reports errors only to subscribers, so a
+        // dead Redis or an unsubscribed pattern used to look like a sent push.
+        await lastValueFrom(
+          this.notificationClient
+            .emit('send_fcm_notification', {
+              requestId: dto.requestId || inboxId,
+              tokens,
+              title: dto.title,
+              body: dto.body,
+              imageUrl: dto.imageUrl || String(data.imageUrl ?? ''),
+              badge: dto.badge ?? 1,
+              data: {
+                type: dto.type || 'property_match',
+                propertyId: String(data.propertyId ?? dto.propertyId ?? ''),
+                deepLink: String(data.deepLink ?? ''),
+                alertId: String(dto.requestId ?? ''),
+              },
+            })
+            .pipe(timeout(5000)),
+          { defaultValue: undefined },
+        );
 
         // Housekeeping only: a failure here must not mark a sent push as failed.
         await this.tokenRepo

@@ -4,6 +4,7 @@
 // here for delivery semantics, not ORM metadata, so the root entity is stubbed.
 jest.mock('../entity/customer.entity', () => ({ CustomerEntity: class CustomerEntity {} }));
 
+import { of as observableOf } from 'rxjs';
 import { NotificationInboxService } from '../notification-inbox.service';
 
 function fakeQb(rows: unknown[]) {
@@ -49,10 +50,12 @@ function harness(options: HarnessOptions = {}) {
   };
 
   const notificationClient = {
+    // The service awaits the publish (lastValueFrom), so the fake has to hand
+    // back a real Observable rather than the undefined a bare emit() returned.
     emit: jest.fn((channel: string, payload: Record<string, unknown>) => {
-      if (options.emitError) throw options.emitError;
+      if (options.emitError) return observableOf(Promise.reject(options.emitError));
       emitted.push({ channel, payload });
-      return undefined;
+      return observableOf(undefined);
     }),
     connect: () => undefined,
   };

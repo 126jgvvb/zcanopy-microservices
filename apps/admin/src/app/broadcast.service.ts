@@ -10,7 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import { ClientProxy } from '@nestjs/microservices';
 import Redis from 'ioredis';
-import { firstValueFrom, timeout } from 'rxjs';
+import { firstValueFrom, lastValueFrom, timeout } from 'rxjs';
 import {
   BROADCAST_CHANNELS,
   NotificationBroadcastEntity,
@@ -89,6 +89,15 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     });
     this.redis.on('error', (err: Error) => this.logger.warn(`Broadcast Redis error: ${err.message}`));
 
+    await this.assertSchema('admin', ['notification_broadcasts', 'notification_recipients']);
+    // A publisher that never connects is the single most common reason a
+    // broadcast looks delivered while nothing arrives.
+    try {
+      await this.redis.ping();
+    } catch (err) {
+      this.logger.error(`Broadcast publisher cannot reach Redis: ${(err as Error).message}`);
+    }
+
     const seconds = envInt('BROADCAST_TICK_SECONDS', 20);
     this.timer = setInterval(() => {
       this.tick().catch((err: Error) => this.logger.error(`Broadcast tick failed: ${err.message}`));
@@ -102,7 +111,9 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
 
   // ------------------------------------------------------------------ API
 
-  async createBroadcast(dto: CreateBroadcastDto): Promise<{ success: boolean; id: string; recipients: number; channels: string[] }> {
+  async createBroadcast(
+    dto: CreateBroadcastDto,
+  ): Promise<{ success: boolean; id: string; recipients: number; channels: BroadcastChannel[]; expanded: boolean }> {
     const title = String(dto.title ?? '').trim();
     const body = String(dto.body ?? '').trim();
     if (!title || !body) throw new BadRequestException('title and body are required');
@@ -158,10 +169,18 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
       await this.broadcasts.save(row);
     }
 
+    // Category audiences expand on the dispatcher's first pass, so `queued` is
+    // 0 here by design. Returning the audience label stops the dashboard from
+    // reading "0 recipients" as a failed send.
+    const estimate =
+      audience === 'individuals'
+        ? individualCount
+        : queued || (await this.estimateAudience(audience));
+
     this.logger.log(
-      `Broadcast ${row.id} created audience=${audience} channels=${channels.join(',')} queued=${queued}${row.dryRun ? ' (dry run)' : ''}`,
+      `Broadcast ${row.id} created audience=${audience} channels=${channels.join(',')} recipients~=${estimate} queuedNow=${queued}${row.dryRun ? ' (dry run)' : ''}`,
     );
-    return { success: true, id: row.id, recipients: queued, channels };
+    return { success: true, id: row.id, recipients: estimate, channels, expanded: audience === 'individuals' };
   }
 
   private normalizeChannels(input?: string[], audience = 'all', individualCount = 0): BroadcastChannel[] {
@@ -465,6 +484,32 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     return { added: rows.length, exhausted: brokers.length < PAGE_SIZE };
   }
 
+  /** Cheap head-count so the UI can say how many people a category will reach. */
+  private async estimateAudience(audience: string): Promise<number> {
+    let total = 0;
+    if (audience === 'all' || audience === 'customers') {
+      try {
+        const response: any = await firstValueFrom(
+          this.customerClient.getService('CustomerService').getAllCustomers({ page: 1, limit: 1 }).pipe(timeout(6000)),
+        );
+        total += Number(response?.total ?? 0);
+      } catch {
+        /* left at 0; the ledger shows the real number once expanded */
+      }
+    }
+    if (audience === 'all' || audience === 'brokers') {
+      try {
+        const response: any = await firstValueFrom(
+          this.brokerClient.getService('BrokerService').GetAllBrokers({ page: 1, limit: 1 }).pipe(timeout(6000)),
+        );
+        total += Number(response?.total ?? 0);
+      } catch {
+        /* same */
+      }
+    }
+    return total;
+  }
+
   private async expandIndividuals(broadcast: NotificationBroadcastEntity): Promise<number> {
     let targeting: { customers?: string[]; brokers?: string[] } = {};
     try {
@@ -606,6 +651,22 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Publishes to the notification service and *waits for the write*.
+   *
+   * ClientProxy.emit() connects eagerly but reports its errors only to a
+   * subscriber, so the previous fire-and-forget calls made a dead Redis, a
+   * missing pattern, or an unreachable notification service completely silent:
+   * the broadcast looked delivered while nothing was sent. Failures now reject,
+   * which runChannels records per channel.
+   */
+  private async emit(channel: string, payload: Record<string, unknown>): Promise<void> {
+    await lastValueFrom(
+      this.notificationClient.emit(channel, payload).pipe(timeout(5000)),
+      { defaultValue: undefined },
+    );
+  }
+
   /** Every channel for one recipient, independently. */
   private async dispatch(
     broadcast: NotificationBroadcastEntity,
@@ -625,7 +686,7 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
       if (isBroker) {
         const tokens = await this.brokerTokens(String(recipient.brokerCode ?? ''));
         if (!tokens.length) return { success: false, message: 'no registered devices' };
-        await this.notificationClient.emit('send_broker_fcm_notification', {
+        await this.emit('send_broker_fcm_notification', {
           brokerCode: recipient.brokerCode,
           title: broadcast.title,
           body: broadcast.body,
@@ -637,7 +698,7 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
 
       const tokens = await this.customerTokens(String(recipient.customerId ?? ''));
       if (!tokens.length) return { success: false, message: 'no registered devices' };
-      await this.notificationClient.emit('send_fcm_notification', {
+      await this.emit('send_fcm_notification', {
         customerId: recipient.customerId,
         tokens,
         title: broadcast.title,
@@ -651,7 +712,7 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
 
     const email = async () => {
       if (!recipient.email) return { success: false, message: 'no email on file' };
-      await this.notificationClient.emit('send_admin_message_email', {
+      await this.emit('send_admin_message_email', {
         recipientEmail: recipient.email,
         recipientName: recipient.name,
         subject: broadcast.title,
@@ -662,7 +723,7 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
 
     const sms = async () => {
       if (!recipient.phone) return { success: false, message: 'no phone on file' };
-      await this.notificationClient.emit('send_admin_message_sms', {
+      await this.emit('send_admin_message_sms', {
         recipientPhone: recipient.phone,
         recipientName: recipient.name,
         body: broadcast.body,
@@ -674,7 +735,7 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
     // still gets the message waiting inside the app.
     const inbox = async () => {
       if (isBroker) {
-        await this.notificationClient.emit('save_broker_notification', {
+        await this.emit('save_broker_notification', {
           brokerCode: recipient.brokerCode,
           type: broadcast.type,
           channel: 'inbox',
@@ -797,4 +858,34 @@ export class BroadcastService implements OnModuleInit, OnModuleDestroy {
       }
     }
   }
+  /**
+   * Reports required tables that do not exist yet.
+   *
+   * These services run with `synchronize: DB_SYNCHRONIZE !== 'false'`, so a
+   * deployment that sets DB_SYNCHRONIZE=false never creates the new tables — and
+   * a missing queue table makes notification features fail opaquely or silently.
+   * One loud startup line names the tables and the fix instead.
+   */
+  private async assertSchema(label: string, tables: string[]): Promise<void> {
+    if (process.env.DB_SCHEMA_CHECK === 'off') return;
+    try {
+      const rows = await this.dataSource.query(
+        `SELECT table_name FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = ANY($1)`,
+        [tables],
+      );
+      const present = new Set(rows.map((row: { table_name: string }) => String(row.table_name)));
+      const missing = tables.filter((table) => !present.has(table));
+      if (missing.length) {
+        this.logger.error(
+          `${label}: missing table(s) ${missing.join(', ')} — redeploy with DB_SYNCHRONIZE unset or run scripts/sql/opportunity-alerts.sql. Notification features cannot deliver until these exist.`,
+        );
+      } else {
+        this.logger.log(`${label}: schema OK (${tables.length} tables present)`);
+      }
+    } catch (err) {
+      this.logger.warn(`Schema readiness check skipped: ${(err as Error).message}`);
+    }
+  }
+
 }

@@ -482,6 +482,137 @@ export class OpportunityAlertService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /**
+   * Manual admin trigger. Either re-runs the whole alertable gap queue, or — when
+   * a broker code is given — evaluates that broker against the current gaps and
+   * sends only where their inventory genuinely fits. Returns per-broker outcomes
+   * so the dashboard can show what actually went out instead of a bare "queued".
+   */
+  async trigger(opts: { brokerCode?: string; gapId?: number; dryRun?: boolean; limit?: number }): Promise<{
+    gaps: number;
+    alerts: number;
+    sent: number;
+    failed: number;
+    items: Array<{ brokerCode: string; area: string; propertyType: string; severity: string; fitScore: number; status: string; detail: string }>;
+  }> {
+    const { alerts: cfg } = await this.settings.getSettings();
+    const brokerCode = String(opts.brokerCode ?? '').trim();
+    const items: Array<{ brokerCode: string; area: string; propertyType: string; severity: string; fitScore: number; status: string; detail: string }> = [];
+
+    const gaps = opts.gapId
+      ? [await this.gapRepo.findOne({ where: { id: Number(opts.gapId) } })].filter(Boolean) as DemandGapEntity[]
+      : await this.gaps.listAlertable({ limit: opts.limit ?? 5, cooldownDays: brokerCode ? 0 : cfg.brokerCooldownDays });
+
+    let alertCount = 0;
+    let sent = 0;
+    let failed = 0;
+
+    for (const gap of gaps) {
+      // findBrokers only needs the fit thresholds; the send cooldown is applied
+      // when gaps are selected, and a named-broker send bypasses it there.
+      const candidates = await this.findBrokers(gap, cfg);
+      const targets = brokerCode ? candidates.filter((c) => c.brokerCode === brokerCode) : candidates;
+
+      if (brokerCode && !targets.length) {
+        items.push({
+          brokerCode,
+          area: gap.areaLabel || gap.district,
+          propertyType: gap.propertyType,
+          severity: gap.severity,
+          fitScore: 0,
+          status: 'not-eligible',
+          detail: `no available ${gap.propertyType || 'matching'} inventory in ${gap.areaLabel || gap.district || 'that area'} at the required fit`,
+        });
+        continue;
+      }
+
+      for (const candidate of targets) {
+        const payload = this.buildPayload(gap, candidate, cfg.gapWindowDays);
+        const row = this.alertRepo.create({
+          id: randomUUID(),
+          demandGapId: Number(gap.id),
+          brokerCode: candidate.brokerCode,
+          brokerName: candidate.brandName,
+          severity: gap.severity,
+          areaLabel: gap.areaLabel || gap.district,
+          propertyType: gap.propertyType,
+          listingKind: gap.listingKind,
+          demandCount: gap.deviceCount || gap.searchCount,
+          matchingInventoryCount: candidate.listings,
+          fitScore: candidate.fitScore,
+          brokerRating: candidate.rating ?? 0,
+          payloadJson: JSON.stringify(payload),
+          status: opts.dryRun ? 'skipped' : 'pending',
+          lastError: opts.dryRun ? 'dry run' : '',
+          nextAttemptAt: new Date(),
+        });
+
+        if (opts.dryRun) {
+          items.push({
+            brokerCode: candidate.brokerCode,
+            area: row.areaLabel,
+            propertyType: row.propertyType,
+            severity: row.severity,
+            fitScore: candidate.fitScore,
+            status: 'would-send',
+            detail: `${candidate.listings} listing(s) in area, ${gap.deviceCount} distinct seekers`,
+          });
+          continue;
+        }
+
+        try {
+          const saved = await this.alertRepo
+            .createQueryBuilder()
+            .insert()
+            .into(OpportunityAlertEntity)
+            .values(row)
+            .orIgnore()
+            .execute();
+          alertCount += Number(saved.identifiers?.length ?? 0);
+          items.push({
+            brokerCode: candidate.brokerCode,
+            area: row.areaLabel,
+            propertyType: row.propertyType,
+            severity: row.severity,
+            fitScore: candidate.fitScore,
+            status: 'queued',
+            detail: 'queued for dispatch',
+          });
+        } catch (err) {
+          failed += 1;
+          items.push({
+            brokerCode: candidate.brokerCode,
+            area: row.areaLabel,
+            propertyType: row.propertyType,
+            severity: row.severity,
+            fitScore: candidate.fitScore,
+            status: 'failed',
+            detail: (err as Error).message,
+          });
+        }
+      }
+
+      if (!opts.dryRun && targets.length) {
+        gap.alertedAt = new Date();
+        gap.alertCount += 1;
+        gap.notifiedBrokerCount = targets.length;
+        gap.status = 'alerted';
+        await this.gapRepo.save(gap).catch((err: Error) => this.logger.warn(`Gap ledger update failed: ${err.message}`));
+      }
+    }
+
+    if (!opts.dryRun && alertCount) {
+      const dispatched = await this.dispatchPending(Math.max(25, alertCount));
+      sent = dispatched.sent;
+      failed += dispatched.failed;
+    }
+
+    this.logger.log(
+      `Manual demand alerts broker=${brokerCode || 'all'} gaps=${gaps.length} queued=${alertCount} sent=${sent} failed=${failed}${opts.dryRun ? ' (dry run)' : ''}`,
+    );
+    return { gaps: gaps.length, alerts: alertCount, sent, failed, items };
+  }
+
   /** Broker-facing list: every demand signal this broker was told about. */
   async listForBroker(brokerCode: string, limit = 20): Promise<OpportunityAlertEntity[]> {
     if (!brokerCode) return [];

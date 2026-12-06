@@ -102,6 +102,7 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
       }
     });
 
+    await this.assertSchema('customer', ['customer_device_tokens', 'customer_notifications']);
     await this.backfillMissingCustomerData();
   }
 
@@ -888,4 +889,34 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Failed to backfill missing customer data: ${(err as Error).message}`);
     }
   }
+  /**
+   * Reports required tables that do not exist yet.
+   *
+   * These services run with `synchronize: DB_SYNCHRONIZE !== 'false'`, so a
+   * deployment that sets DB_SYNCHRONIZE=false never creates the new tables — and
+   * a missing queue table makes notification features fail opaquely or silently.
+   * One loud startup line names the tables and the fix instead.
+   */
+  private async assertSchema(label: string, tables: string[]): Promise<void> {
+    if (process.env.DB_SCHEMA_CHECK === 'off') return;
+    try {
+      const rows = await this.customerRepo.manager.connection.query(
+        `SELECT table_name FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = ANY($1)`,
+        [tables],
+      );
+      const present = new Set(rows.map((row: { table_name: string }) => String(row.table_name)));
+      const missing = tables.filter((table) => !present.has(table));
+      if (missing.length) {
+        this.logger.error(
+          `${label}: missing table(s) ${missing.join(', ')} — redeploy with DB_SYNCHRONIZE unset or run scripts/sql/opportunity-alerts.sql. Notification features cannot deliver until these exist.`,
+        );
+      } else {
+        this.logger.log(`${label}: schema OK (${tables.length} tables present)`);
+      }
+    } catch (err) {
+      this.logger.warn(`Schema readiness check skipped: ${(err as Error).message}`);
+    }
+  }
+
 }

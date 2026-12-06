@@ -815,13 +815,14 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getComments(query: { page: number; limit: number; propertyId?: string }) {
+  async getComments(query: { page: number; limit: number; propertyId?: string; brokerCode?: string }) {
     try {
       return await lastValueFrom(
         this.propertyClient.getService('PropertyService').getAllComments({
           page: Number(query.page) || 1,
           limit: Number(query.limit) || 10,
           propertyId: query.propertyId || '',
+          brokerCode: query.brokerCode || '',
         }),
       );
     } catch (err) {
@@ -1412,7 +1413,7 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
    * (paid | pending | overdue) and pagination. An unpaid subscription
    * transaction whose 14-day due window has elapsed is reported as `overdue`.
    */
-  async getInvoices(query: { page?: number; limit?: number; status?: string }) {
+  async getInvoices(query: { page?: number; limit?: number; status?: string; brokerCode?: string }) {
     try {
       const page = Number(query.page) || 1;
       const limit = Number(query.limit) || 20;
@@ -1486,9 +1487,18 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
           };
         });
 
-      const filtered = statusFilter && statusFilter !== 'all'
-        ? allInvoices.filter((inv: { status: string }) => inv.status === statusFilter)
+      // Scoped view for a single broker account.
+      const brokerCodeFilter = String(query.brokerCode ?? '').trim();
+      const forBroker = brokerCodeFilter
+        ? allInvoices.filter(
+            (inv: { brokerCode: string }) =>
+              String(inv.brokerCode ?? '').trim().toLowerCase() === brokerCodeFilter.toLowerCase(),
+          )
         : allInvoices;
+
+      const filtered = statusFilter && statusFilter !== 'all'
+        ? forBroker.filter((inv: { status: string }) => inv.status === statusFilter)
+        : forBroker;
 
       const total = filtered.length;
       const start = (page - 1) * limit;

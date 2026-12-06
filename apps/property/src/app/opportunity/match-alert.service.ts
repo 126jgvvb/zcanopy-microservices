@@ -81,6 +81,120 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     if (this.redis) await this.redis.quit().catch(() => undefined);
   }
 
+  /**
+   * Manual admin trigger: score and deliver match alerts for one identity right
+   * now, ignoring the drop-off wait and cooldowns, and report what happened per
+   * property and per channel. Used by the dashboard's "Send recommendations"
+   * action, which doubles as the way to prove the pipeline actually reaches a
+   * device instead of failing silently.
+   */
+  async triggerForIdentity(dto: {
+    customerId?: string | null;
+    deviceId?: string | null;
+    limit?: number;
+    minScore?: number;
+    dryRun?: boolean;
+    ignoreCooldown?: boolean;
+  }): Promise<{
+    identityKey: string;
+    evaluated: number;
+    sent: number;
+    skipped: number;
+    items: Array<{ propertyId: string; title: string; score: number; status: string; detail: string }>;
+  }> {
+    const { alerts } = await this.settings.getSettings();
+    const customerId = String(dto.customerId ?? '').trim() || null;
+    const deviceId = String(dto.deviceId ?? '').trim() || null;
+    if (!customerId && !deviceId) throw new Error('customerId or deviceId is required');
+
+    const key = identityKey(customerId, deviceId);
+    const limit = Math.max(1, Math.min(10, Number(dto.limit) || alerts.matchLimitPerAlert));
+    const minScore = Number.isFinite(Number(dto.minScore)) ? Number(dto.minScore) : alerts.matchMinScore;
+
+    const session = await this.sessions
+      .resolveSession({ deviceId, customerId })
+      .catch(() => null);
+    const intent = session ? this.sessions.readIntent(session) : {};
+    const safeSession = session ?? ({ id: '', deviceId, customerId, templateKey: '', city: '', area: '', intentJson: '' } as UserSessionEntity);
+    const excludeIds = await this.sessions
+      .getTouchedPropertyIds({ deviceId, customerId, withinDays: alerts.dedupeDays })
+      .catch(() => [] as string[]);
+
+    const result = await this.matching.recommendEntities(preferenceFromIntent(intent, safeSession), {
+      deviceId,
+      customerId,
+      templateKey: session?.templateKey ?? null,
+      minScore,
+      limit: limit + excludeIds.length,
+      personalize: true,
+    });
+
+    const fresh = result.results.filter((item) => !excludeIds.includes(item.entity.id)).slice(0, limit);
+    const items: Array<{ propertyId: string; title: string; score: number; status: string; detail: string }> = [];
+    let sent = 0;
+    let skipped = 0;
+
+    for (const item of fresh) {
+      const alert = this.alertRepo.create({
+        id: randomUUID(),
+        identityKey: key,
+        customerId,
+        deviceId,
+        sessionId: safeSession.id ?? '',
+        propertyId: item.entity.id,
+        propertyTitle: item.entity.title,
+        imageUrl: firstImage(item.entity.imageUrl),
+        areaLabel: item.entity.subCounty || item.entity.location || item.entity.district || '',
+        score: item.score,
+        reasonText: item.reasons?.[0]?.text || '',
+        intentSummary: describeIntent(intent, safeSession),
+        status: 'pending',
+        nextAttemptAt: new Date(),
+      });
+
+      if (dto.dryRun) {
+        items.push({
+          propertyId: alert.propertyId,
+          title: alert.propertyTitle,
+          score: alert.score,
+          status: 'would-send',
+          detail: `min score ${minScore}`,
+        });
+        continue;
+      }
+
+      await this.alertRepo.save(alert);
+      const delivered = await this.deliver(alert).catch((err: Error) => ({
+        success: false,
+        message: err.message,
+        channels: {},
+      }));
+      await this.alertRepo.update(
+        { id: alert.id },
+        {
+          status: delivered.success ? 'sent' : 'failed',
+          dispatchedAt: delivered.success ? new Date() : null,
+          lastError: delivered.success ? '' : delivered.message,
+          channelResultsJson: JSON.stringify(delivered.channels ?? {}),
+        },
+      );
+      if (delivered.success) sent += 1;
+      else skipped += 1;
+      items.push({
+        propertyId: alert.propertyId,
+        title: alert.propertyTitle,
+        score: alert.score,
+        status: delivered.success ? 'sent' : 'failed',
+        detail: `${delivered.message} · ${JSON.stringify(delivered.channels ?? {})}`,
+      });
+    }
+
+    this.logger.log(
+      `Manual match alerts for ${key}: evaluated=${result.results.length} sent=${sent} failed=${skipped}${dto.dryRun ? ' (dry run)' : ''}`,
+    );
+    return { identityKey: key, evaluated: result.results.length, sent, skipped, items };
+  }
+
   async listAlerts(opts: {
     identityKey?: string | null;
     page?: number;

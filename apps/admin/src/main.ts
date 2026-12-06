@@ -33,6 +33,10 @@ async function bootstrap() {
       host: configService.get<string>('REDIS_HOST') || 'localhost',
       port: Number(configService.get<string>('REDIS_PORT') || '6379'),
       password: configService.get<string>('REDIS_PASSWORD') || undefined,
+      // Must match the publisher side: ClientsModule and the raw ioredis
+      // clients use REDIS_DB, so omitting it here silently puts the
+      // listener on a different keyspace and nothing is ever received.
+      db: Number(configService.get<string>('REDIS_DB') || process.env.REDIS_DB || 0),
     },
   });
 

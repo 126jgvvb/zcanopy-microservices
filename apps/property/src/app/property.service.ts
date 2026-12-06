@@ -225,7 +225,45 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     }, 15 * 60 * 1000);
 
     await this.ensurePerformanceIndexes();
+    await this.assertSchema('property', [
+      'user_sessions',
+      'funnel_events',
+      'demand_gaps',
+      'match_alerts',
+      'opportunity_alerts',
+    ]);
   }
+
+  /**
+   * Reports required tables that do not exist yet.
+   *
+   * These services run with `synchronize: DB_SYNCHRONIZE !== 'false'`, so a
+   * deployment that sets DB_SYNCHRONIZE=false never creates the new tables — and
+   * a missing queue table makes notification features fail opaquely or silently.
+   * One loud startup line names the tables and the fix instead.
+   */
+  private async assertSchema(label: string, tables: string[]): Promise<void> {
+    if (process.env.DB_SCHEMA_CHECK === 'off') return;
+    try {
+      const rows = await this.propertyRepo.manager.connection.query(
+        `SELECT table_name FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = ANY($1)`,
+        [tables],
+      );
+      const present = new Set(rows.map((row: { table_name: string }) => String(row.table_name)));
+      const missing = tables.filter((table) => !present.has(table));
+      if (missing.length) {
+        this.logger.error(
+          `${label}: missing table(s) ${missing.join(', ')} — redeploy with DB_SYNCHRONIZE unset or run scripts/sql/opportunity-alerts.sql. Notification features cannot deliver until these exist.`,
+        );
+      } else {
+        this.logger.log(`${label}: schema OK (${tables.length} tables present)`);
+      }
+    } catch (err) {
+      this.logger.warn(`Schema readiness check skipped: ${(err as Error).message}`);
+    }
+  }
+
 
   /**
    * Expression indexes TypeORM decorators cannot express. Every statement is
@@ -3784,19 +3822,28 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async getAllComments(dto: { page: number; limit: number; propertyId?: string }): Promise<{ comments: any[]; total: number }> {
+  async getAllComments(dto: { page: number; limit: number; propertyId?: string; brokerCode?: string }): Promise<{ comments: any[]; total: number }> {
     try {
       const page = Number(dto.page) || 1;
       const limit = Number(dto.limit) || 10;
 
-      const where = dto.propertyId ? { propertyId: dto.propertyId } : {};
+      // Reviews belong to listings, so a broker's reviews are the reviews on
+      // their own properties. Done as a subquery rather than loading the
+      // property ids first.
+      const brokerCode = String(dto.brokerCode ?? '').trim();
+      const qb = this.commentRepo.createQueryBuilder('comment').orderBy('comment.createdAt', 'DESC');
 
-      const [comments, total] = await this.commentRepo.findAndCount({
-        where,
-        order: { createdAt: 'DESC' },
-        skip: (page - 1) * limit,
-        take: limit,
-      });
+      if (dto.propertyId) {
+        qb.andWhere('comment.propertyId = :propertyId', { propertyId: dto.propertyId });
+      }
+      if (brokerCode) {
+        qb.andWhere(
+          `comment.propertyId IN (SELECT p.id FROM "${this.propertyRepo.metadata.tableName}" p WHERE p."brokersUniqueCode" = :brokerCode)`,
+          { brokerCode },
+        );
+      }
+
+      const [comments, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
 
       return {
         comments: comments.map(c => ({

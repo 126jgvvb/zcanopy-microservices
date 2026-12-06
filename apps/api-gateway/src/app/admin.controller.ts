@@ -864,10 +864,28 @@ export class AdminController {
 
   @Get('invoices')
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Get broker subscription invoices' })
+  @ApiOperation({ summary: 'Get broker subscription invoices, optionally scoped to one broker' })
   async getInvoices(@Query() query: any) {
     this.logger.log(`Get invoices request: ${JSON.stringify(query)}`);
-    return this.proxyService.forwardToAdmin('GetInvoices', query);
+    return this.proxyService.forwardToAdmin('GetInvoices', {
+      page: Number(query.page) || 1,
+      limit: Number(query.limit) || 20,
+      status: query.status || '',
+      brokerCode: query.brokerCode || '',
+    });
+  }
+
+  @Get('brokers/:brokerId/invoices')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Invoices for one broker account' })
+  async getBrokerInvoices(@Param('brokerId') brokerId: string, @Query() query: any) {
+    this.logger.log(`Get broker invoices request for ${brokerId}`);
+    return this.proxyService.forwardToAdmin('GetInvoices', {
+      page: Number(query.page) || 1,
+      limit: Number(query.limit) || 20,
+      status: query.status || '',
+      brokerCode: brokerId,
+    });
   }
 
   @Get('comments')
@@ -879,6 +897,7 @@ export class AdminController {
       page: Number(query.page) || 1,
       limit: Number(query.limit) || 20,
       propertyId: query.propertyId || '',
+      brokerCode: query.brokerCode || '',
     });
   }
 

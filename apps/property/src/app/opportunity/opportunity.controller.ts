@@ -72,6 +72,58 @@ export class OpportunityController {
     private readonly job: OpportunityJob,
   ) {}
 
+  /**
+   * Admin-initiated recommendation send for one customer/device. Mirrors the
+   * automated drop-off flow but runs immediately and reports every property and
+   * channel outcome.
+   */
+  @GrpcMethod('PropertyService', 'TriggerCustomerMatchAlerts')
+  async triggerCustomerMatchAlerts(req: {
+    customerId?: string;
+    deviceId?: string;
+    limit?: number;
+    minScore?: number;
+    dryRun?: boolean;
+  }) {
+    this.logger.log(
+      `TriggerCustomerMatchAlerts customer=${req.customerId} device=${req.deviceId} dryRun=${req.dryRun}`,
+    );
+    try {
+      const result = await this.matchAlerts.triggerForIdentity(req);
+      return {
+        success: true,
+        identityKey: result.identityKey,
+        evaluated: result.evaluated,
+        sent: result.sent,
+        failed: result.skipped,
+        itemsJson: JSON.stringify(result.items),
+      };
+    } catch (err) {
+      return { success: false, identityKey: '', evaluated: 0, sent: 0, failed: 0, itemsJson: '[]', message: (err as Error).message };
+    }
+  }
+
+  /** Admin-initiated broker demand alert, either for one broker or the whole queue. */
+  @GrpcMethod('PropertyService', 'TriggerBrokerDemandAlerts')
+  async triggerBrokerDemandAlerts(req: { brokerCode?: string; gapId?: number; dryRun?: boolean; limit?: number }) {
+    this.logger.log(
+      `TriggerBrokerDemandAlerts broker=${req.brokerCode} gap=${req.gapId} dryRun=${req.dryRun}`,
+    );
+    try {
+      const result = await this.opportunities.trigger(req);
+      return {
+        success: true,
+        gaps: result.gaps,
+        queued: result.alerts,
+        sent: result.sent,
+        failed: result.failed,
+        itemsJson: JSON.stringify(result.items),
+      };
+    } catch (err) {
+      return { success: false, gaps: 0, queued: 0, sent: 0, failed: 0, itemsJson: '[]', message: (err as Error).message };
+    }
+  }
+
   @GrpcMethod('PropertyService', 'GetDemandGaps')
   async getDemandGaps(req: { page?: number; limit?: number; status?: string; severity?: string }) {
     const result = await this.gaps.list({ page: req.page, limit: req.limit, status: req.status, severity: req.severity });

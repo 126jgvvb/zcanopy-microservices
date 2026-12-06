@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Logger, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -8,6 +8,8 @@ import { normalizeRecommendationBody } from './recommendation.controller';
 @ApiTags('admin-recommendations')
 @ApiBearerAuth()
 export class AdminRecommendationController {
+  private readonly logger = new Logger(AdminRecommendationController.name);
+
   constructor(private readonly proxyService: ProxyService) {}
 
   @Get('settings')
@@ -85,6 +87,33 @@ export class AdminRecommendationController {
   async funnelSummary(@Query() query: any) {
     return this.proxyService.forwardToProperty('GetFunnelSummary', {
       withinDays: Math.min(Number(query.withinDays) || 30, 180),
+    });
+  }
+
+  @Post('notify-customer')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Score and send recommendation alerts to one customer or device now' })
+  async notifyCustomer(@Body() body: any) {
+    this.logger.log(`Notify customer request customerId=${body?.customerId} deviceId=${body?.deviceId} dryRun=${body?.dryRun}`);
+    return this.proxyService.forwardToProperty('TriggerCustomerMatchAlerts', {
+      customerId: body?.customerId || '',
+      deviceId: body?.deviceId || '',
+      limit: Math.min(Number(body?.limit) || 3, 10),
+      minScore: body?.minScore != null ? Number(body.minScore) : undefined,
+      dryRun: Boolean(body?.dryRun),
+    });
+  }
+
+  @Post('notify-brokers')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Send anonymous demand alerts to a broker or across the alertable gaps' })
+  async notifyBrokers(@Body() body: any) {
+    this.logger.log(`Notify brokers request brokerCode=${body?.brokerCode} gapId=${body?.gapId} dryRun=${body?.dryRun}`);
+    return this.proxyService.forwardToProperty('TriggerBrokerDemandAlerts', {
+      brokerCode: body?.brokerCode || '',
+      gapId: body?.gapId ? Number(body.gapId) : undefined,
+      limit: Math.min(Number(body?.limit) || 5, 20),
+      dryRun: Boolean(body?.dryRun),
     });
   }
 
