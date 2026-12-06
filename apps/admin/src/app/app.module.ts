@@ -13,6 +13,9 @@ import { InvitationCodeEntity } from '../entity/invitation-code.entity';
 import { LogEntity } from '../entity/log.entity';
 import { AdminMessageEntity } from '../entity/admin-message.entity';
 import { TierPriceEntity } from '../entity/tier-price.entity';
+import { NotificationBroadcastEntity } from '../entity/notification-broadcast.entity';
+import { NotificationRecipientEntity } from '../entity/notification-recipient.entity';
+import { BroadcastService } from './broadcast.service';
 import { join } from 'path';
 import Redis from 'ioredis';
 
@@ -28,7 +31,7 @@ import Redis from 'ioredis';
         username: config.get<string>('DB_USERNAME') || 'postgres',
         password: config.get<string>('DB_PASSWORD') || 'password',
         database: config.get<string>('DB_DATABASE') || 'admin_db',
-        entities: [DashaordEntity, AdminEntity, InvitationCodeEntity, LogEntity, AdminMessageEntity, TierPriceEntity],
+        entities: [DashaordEntity, AdminEntity, InvitationCodeEntity, LogEntity, AdminMessageEntity, TierPriceEntity, NotificationBroadcastEntity, NotificationRecipientEntity],
         extra: {
           max: Number(config.get<string>('DB_POOL_MAX') || '5'),
           idleTimeoutMillis: 30_000,
@@ -38,7 +41,7 @@ import Redis from 'ioredis';
         logging: config.get<string>('DB_LOGGING') === 'true',
       }),
     }),
-    TypeOrmModule.forFeature([DashaordEntity, AdminEntity, InvitationCodeEntity, LogEntity, AdminMessageEntity, TierPriceEntity]),
+    TypeOrmModule.forFeature([DashaordEntity, AdminEntity, InvitationCodeEntity, LogEntity, AdminMessageEntity, TierPriceEntity, NotificationBroadcastEntity, NotificationRecipientEntity]),
     HttpModule,
     ClientsModule.registerAsync([
       {
@@ -121,6 +124,7 @@ import Redis from 'ioredis';
   providers: [
     AppService,
     AdminService,
+    BroadcastService,
     {
       provide: REDIS_CLIENT_PROVIDER,
       useFactory: () =>

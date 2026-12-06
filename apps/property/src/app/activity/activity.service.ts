@@ -6,6 +6,8 @@ import { PropertyEntity } from '../entity/property.entity';
 import { RecommendationProfileEntity } from '../matching/entity/recommendation-profile.entity';
 import { DeviceIdentityEntity } from './entity/device-identity.entity';
 import { PropertyViewEntity } from './entity/property-view.entity';
+import { UserSessionEntity } from './entity/user-session.entity';
+import { FunnelEventEntity } from './entity/funnel-event.entity';
 import { SessionService } from './session.service';
 import { toListing } from '../matching/listing-adapter';
 import type { BehavioralProfile, ListingType } from '../matching/domain/types';
@@ -91,6 +93,10 @@ export class ActivityService {
     private readonly profileRepo: Repository<RecommendationProfileEntity>,
     @InjectRepository(PropertyEntity)
     private readonly propertyRepo: Repository<PropertyEntity>,
+    @InjectRepository(UserSessionEntity)
+    private readonly userSessionRepo: Repository<UserSessionEntity>,
+    @InjectRepository(FunnelEventEntity)
+    private readonly funnelRepo: Repository<FunnelEventEntity>,
     private readonly sessions: SessionService,
   ) {}
 
@@ -478,6 +484,282 @@ export class ActivityService {
       city: districts[0] || 'Kampala',
       amenities: amenities.length ? amenities : undefined,
       query: query || undefined,
+    };
+  }
+
+  /**
+   * Per-customer device rollups for the admin customer list. One grouped pass
+   * for the whole page — the list must not fan out to N queries per row.
+   */
+  async getDeviceSummaries(
+    customerIds: readonly string[],
+  ): Promise<
+    Array<{
+      customerId: string;
+      deviceIds: string[];
+      linkedDeviceCount: number;
+      sessionCount: number;
+      searchCount: number;
+      viewCount: number;
+      convertedSessions: number;
+      lastSeenAt: Date | null;
+    }>
+  > {
+    const ids = [...new Set(customerIds.map((id) => normalizeId(id)).filter(Boolean))];
+    if (!ids.length) return [];
+
+    const [devices, sessionRows] = await Promise.all([
+      this.deviceRepo.find({ where: { customerId: In(ids) } }),
+      this.userSessionRepo
+        .createQueryBuilder('session')
+        .select('session.customerId', 'customerId')
+        .addSelect('COUNT(session.id)', 'sessions')
+        .addSelect('SUM(session.searchCount)', 'searches')
+        .addSelect('SUM(session.viewCount)', 'views')
+        .addSelect('SUM(CASE WHEN session.converted THEN 1 ELSE 0 END)', 'converted')
+        .addSelect('MAX(session.lastSeenAt)', 'lastSeen')
+        .where('session.customerId IN (:...ids)', { ids })
+        .groupBy('session.customerId')
+        .getRawMany<{
+          customerId: string;
+          sessions: string;
+          searches: string;
+          views: string;
+          converted: string;
+          lastSeen: Date | string | null;
+        }>(),
+    ]);
+
+    const byCustomer = new Map(
+      ids.map((id) => [
+        id,
+        {
+          customerId: id,
+          deviceIds: [] as string[],
+          linkedDeviceCount: 0,
+          sessionCount: 0,
+          searchCount: 0,
+          viewCount: 0,
+          convertedSessions: 0,
+          lastSeenAt: null as Date | null,
+        },
+      ]),
+    );
+
+    for (const device of devices) {
+      const row = device.customerId ? byCustomer.get(device.customerId) : undefined;
+      if (!row) continue;
+      row.deviceIds.push(device.deviceId);
+      row.linkedDeviceCount += 1;
+      if (!row.lastSeenAt || new Date(device.lastSeenAt) > row.lastSeenAt) row.lastSeenAt = new Date(device.lastSeenAt);
+    }
+
+    for (const raw of sessionRows) {
+      const row = byCustomer.get(String(raw.customerId ?? ''));
+      if (!row) continue;
+      row.sessionCount = Number(raw.sessions ?? 0);
+      row.searchCount = Number(raw.searches ?? 0);
+      row.viewCount = Number(raw.views ?? 0);
+      row.convertedSessions = Number(raw.converted ?? 0);
+      if (raw.lastSeen) {
+        const seen = new Date(raw.lastSeen);
+        if (!row.lastSeenAt || seen > row.lastSeenAt) row.lastSeenAt = seen;
+      }
+    }
+
+    return [...byCustomer.values()];
+  }
+
+  /**
+   * Everything one customer touched, grouped by the device that did it. Drives
+   * the admin customer tree: account -> devices -> sessions -> searches/views.
+   * Reads are bounded per section so a heavy account cannot blow the response or
+   * the container heap.
+   */
+  async getActivityGraph(
+    customerId: string,
+    opts: { perSection?: number; includeEvents?: boolean } = {},
+  ): Promise<{
+    totals: Record<string, number>;
+    devices: Array<{
+      deviceId: string;
+      firstSeenAt: Date | null;
+      lastSeenAt: Date | null;
+      linkedAt: Date | null;
+      templateKey: string;
+      sessionCount: number;
+      searchCount: number;
+      viewCount: number;
+      eventCount: number;
+      convertedSessions: number;
+      stages: Record<string, number>;
+      hasPush: boolean;
+    }>;
+    sessions: UserSessionEntity[];
+    searches: CustomerSearchEntity[];
+    views: PropertyViewEntity[];
+    events: FunnelEventEntity[];
+  }> {
+    const id = normalizeId(customerId);
+    const perSection = Math.max(1, Math.min(500, Number(opts.perSection) || 120));
+    if (!id) {
+      return { totals: {}, devices: [], sessions: [], searches: [], views: [], events: [] };
+    }
+
+    const [deviceRows, sessionRows, searchRows, viewRows, eventRows] = await Promise.all([
+      this.deviceRepo.find({ where: { customerId: id } }),
+      this.userSessionRepo.find({ where: { customerId: id }, order: { lastSeenAt: 'DESC' }, take: perSection }),
+      this.searchRepo.find({ where: { customerId: id }, order: { createdAt: 'DESC' }, take: perSection }),
+      this.viewRepo.find({ where: { customerId: id }, order: { createdAt: 'DESC' }, take: perSection }),
+      opts.includeEvents === false
+        ? Promise.resolve([] as FunnelEventEntity[])
+        : this.funnelRepo.find({ where: { customerId: id }, order: { createdAt: 'DESC' }, take: perSection * 2 }),
+    ]);
+
+    // Activity recorded before a device was linked carries no customerId on the
+    // row, so pull those in through the device ids we now know about.
+    const knownDevices = [...new Set(deviceRows.map((device) => device.deviceId))];
+    if (knownDevices.length) {
+      const [orphanSearches, orphanViews, orphanSessions] = await Promise.all([
+        this.searchRepo
+          .createQueryBuilder('search')
+          .where('search.customerId = :empty', { empty: '' })
+          .andWhere('search.deviceId IN (:...knownDevices)', { knownDevices })
+          .orderBy('search.createdAt', 'DESC')
+          .take(perSection)
+          .getMany(),
+        this.viewRepo
+          .createQueryBuilder('view')
+          .where('(view.customerId IS NULL OR view.customerId = :empty)', { empty: '' })
+          .andWhere('view.deviceId IN (:...knownDevices)', { knownDevices })
+          .orderBy('view.createdAt', 'DESC')
+          .take(perSection)
+          .getMany(),
+        this.userSessionRepo
+          .createQueryBuilder('session')
+          .where('session.customerId IS NULL')
+          .andWhere('session.deviceId IN (:...knownDevices)', { knownDevices })
+          .orderBy('session.lastSeenAt', 'DESC')
+          .take(perSection)
+          .getMany(),
+      ]);
+      searchRows.push(...orphanSearches);
+      viewRows.push(...orphanViews);
+      sessionRows.push(...orphanSessions);
+    }
+
+    const bucket = new Map<string, {
+      deviceId: string;
+      firstSeenAt: Date | null;
+      lastSeenAt: Date | null;
+      linkedAt: Date | null;
+      templateKey: string;
+      sessionCount: number;
+      searchCount: number;
+      viewCount: number;
+      eventCount: number;
+      convertedSessions: number;
+      stages: Record<string, number>;
+      hasPush: boolean;
+    }>();
+
+    const stamp = (device: DeviceIdentityEntity) => {
+      const existing = bucket.get(device.deviceId);
+      if (existing) return existing;
+      const created = {
+        deviceId: device.deviceId,
+        firstSeenAt: device.firstSeenAt ? new Date(device.firstSeenAt) : null,
+        lastSeenAt: device.lastSeenAt ? new Date(device.lastSeenAt) : null,
+        linkedAt: device.linkedAt ? new Date(device.linkedAt) : null,
+        templateKey: device.templateKey || '',
+        sessionCount: 0,
+        searchCount: 0,
+        viewCount: 0,
+        eventCount: 0,
+        convertedSessions: 0,
+        stages: {} as Record<string, number>,
+        hasPush: false,
+      };
+      bucket.set(device.deviceId, created);
+      return created;
+    };
+
+    for (const device of deviceRows) stamp(device);
+
+    type DeviceRow = NonNullable<ReturnType<typeof stamp>>;
+
+    // Activity can carry a device id that was never registered in
+    // device_identities (older app builds); the tree still shows it rather than
+    // silently dropping the customer's history.
+    const touch = (deviceId: string | null | undefined, seed?: Partial<DeviceRow>): DeviceRow | null => {
+      const key = normalizeId(deviceId);
+      if (!key) return null;
+      const known = bucket.get(key);
+      if (known) return known;
+      const created: DeviceRow = {
+        deviceId: key,
+        firstSeenAt: seed?.firstSeenAt ?? null,
+        lastSeenAt: seed?.lastSeenAt ?? null,
+        linkedAt: null,
+        templateKey: seed?.templateKey ?? '',
+        sessionCount: 0,
+        searchCount: 0,
+        viewCount: 0,
+        eventCount: 0,
+        convertedSessions: 0,
+        stages: {},
+        hasPush: false,
+      };
+      bucket.set(key, created);
+      return created;
+    };
+
+    for (const session of sessionRows) {
+      const row = touch(session.deviceId, {
+        firstSeenAt: new Date(session.startedAt),
+        lastSeenAt: new Date(session.lastSeenAt),
+        templateKey: session.templateKey || '',
+      });
+      if (!row) continue;
+      row.sessionCount += 1;
+      if (session.converted) row.convertedSessions += 1;
+      row.stages[session.stageReached] = (row.stages[session.stageReached] ?? 0) + 1;
+    }
+
+    for (const search of searchRows) {
+      const row = touch(search.deviceId);
+      if (row) row.searchCount += 1;
+    }
+    for (const view of viewRows) {
+      const row = touch(view.deviceId);
+      if (row) row.viewCount += 1;
+    }
+    for (const event of eventRows) {
+      const row = touch(event.deviceId);
+      if (row) {
+        row.eventCount += 1;
+        row.stages[event.stage] = (row.stages[event.stage] ?? 0) + 1;
+      }
+    }
+
+    const devices = [...bucket.values()].sort(
+      (a, b) => new Date(b.lastSeenAt ?? 0).getTime() - new Date(a.lastSeenAt ?? 0).getTime(),
+    );
+
+    return {
+      totals: {
+        devices: devices.length,
+        sessions: sessionRows.length,
+        searches: searchRows.length,
+        views: viewRows.length,
+        events: eventRows.length,
+        converted: sessionRows.filter((session) => session.converted).length,
+      },
+      devices,
+      sessions: sessionRows,
+      searches: searchRows,
+      views: viewRows,
+      events: eventRows,
     };
   }
 }

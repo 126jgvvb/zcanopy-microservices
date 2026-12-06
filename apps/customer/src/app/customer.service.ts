@@ -743,6 +743,9 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
 
       const [customers, total] = await qb.getManyAndCount();
 
+      // One grouped query for the whole page rather than a count per row.
+      const pushCounts = await this.inbox.pushCountsByCustomer(customers.map((row) => String(row.id ?? '')));
+
       return {
         customers: customers.map(c => ({
           id: c.id,
@@ -754,6 +757,7 @@ export class CustomerService implements OnModuleInit, OnModuleDestroy {
           authProvider: c.authProvider,
           isActive: c.isActive,
           createdAt: Math.floor(new Date(c.createdAt).getTime()), // Unix timestamp in milliseconds
+          pushDeviceCount: pushCounts.get(String(c.id ?? '')) ?? 0,
         })),
         total,
         page,

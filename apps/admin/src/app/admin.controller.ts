@@ -1,12 +1,16 @@
 import { Controller, Logger} from '@nestjs/common';
 import { AdminService } from './admin.service';
+import { BroadcastService } from './broadcast.service';
 import { GrpcMethod } from '@nestjs/microservices';
 
 @Controller()
 export class AdminController {
   private readonly logger = new Logger(AdminController.name);
 
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly broadcasts: BroadcastService,
+  ) {}
 
   @GrpcMethod('AdminService', 'GetCommissions')
   async getCommissions() {
@@ -323,5 +327,106 @@ export class AdminController {
   async updateTierPrice(dto: { tier: string; price: number }) {
     this.logger.log(`Received updateTierPrice request for ${dto.tier}`);
     return this.adminService.updateTierPrice(dto.tier, dto.price);
+  }
+
+  private toBroadcastRow(row: any) {
+    return {
+      id: String(row.id ?? ''),
+      title: row.title ?? '',
+      body: row.body ?? '',
+      type: row.type ?? 'announcement',
+      audience: row.audience ?? 'all',
+      channelsJson: row.channelsJson ?? '[]',
+      targetingJson: row.targetingJson ?? '[]',
+      status: row.status ?? 'queued',
+      recipientTotal: Number(row.recipientTotal ?? 0),
+      sentCount: Number(row.sentCount ?? 0),
+      failedCount: Number(row.failedCount ?? 0),
+      skippedCount: Number(row.skippedCount ?? 0),
+      countersJson: row.countersJson ?? '{}',
+      dryRun: Boolean(row.dryRun),
+      imageUrl: row.imageUrl ?? '',
+      deepLink: row.deepLink ?? '',
+      createdByEmail: row.createdByEmail ?? '',
+      createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : '',
+      startedAt: row.startedAt ? new Date(row.startedAt).toISOString() : '',
+      completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : '',
+    };
+  }
+
+  @GrpcMethod('AdminService', 'CreateNotificationBroadcast')
+  async createBroadcast(dto: any) {
+    this.logger.log(`Received create-broadcast request audience=${dto?.audience} dryRun=${dto?.dryRun}`);
+    let targets: { customers?: string[]; brokers?: string[] } = {};
+    if (typeof dto?.targetingJson === 'string' && dto.targetingJson) {
+      try {
+        targets = JSON.parse(dto.targetingJson);
+      } catch {
+        targets = {};
+      }
+    } else if (dto?.targets && typeof dto.targets === 'object') {
+      targets = dto.targets;
+    }
+    let channels: string[] = [];
+    if (typeof dto?.channelsJson === 'string' && dto.channelsJson) {
+      try {
+        const parsed = JSON.parse(dto.channelsJson);
+        channels = Array.isArray(parsed) ? parsed.map(String) : [];
+      } catch {
+        channels = [];
+      }
+    } else if (Array.isArray(dto?.channels)) {
+      channels = dto.channels.map(String);
+    }
+
+    const result = await this.broadcasts.createBroadcast({ ...dto, targets, channels });
+    return { success: true, broadcastId: result.id, recipients: result.recipients, channelsJson: JSON.stringify(result.channels) };
+  }
+
+  @GrpcMethod('AdminService', 'GetNotificationBroadcasts')
+  async getBroadcasts(dto: { page?: number; limit?: number; status?: string }) {
+    const result = await this.broadcasts.listBroadcasts(dto ?? {});
+    return { broadcasts: result.broadcasts.map((row) => this.toBroadcastRow(row)), total: result.total, page: result.page, limit: result.limit };
+  }
+
+  @GrpcMethod('AdminService', 'GetNotificationBroadcast')
+  async getBroadcast(dto: { id?: string; page?: number; limit?: number; status?: string }) {
+    const result = await this.broadcasts.getBroadcast(String(dto?.id ?? ''), dto ?? {});
+    return {
+      broadcast: this.toBroadcastRow(result.broadcast),
+      recipients: result.recipients.map((row) => ({
+        id: row.id,
+        recipientKey: row.recipientKey,
+        recipientType: row.recipientType,
+        name: row.name,
+        email: row.email,
+        phone: row.phone,
+        status: row.status,
+        attemptCount: row.attemptCount,
+        lastError: row.lastError,
+        channelsJson: row.channelsJson,
+        dispatchedAt: row.dispatchedAt ? new Date(row.dispatchedAt).toISOString() : '',
+      })),
+      total: result.total,
+      page: result.page,
+      limit: result.limit,
+      breakdownJson: JSON.stringify(result.breakdown),
+    };
+  }
+
+  @GrpcMethod('AdminService', 'CancelNotificationBroadcast')
+  async cancelBroadcast(dto: { id?: string }) {
+    return this.broadcasts.cancelBroadcast(String(dto?.id ?? ''));
+  }
+
+  @GrpcMethod('AdminService', 'RetryNotificationBroadcast')
+  async retryBroadcast(dto: { id?: string }) {
+    return this.broadcasts.retryBroadcast(String(dto?.id ?? ''));
+  }
+
+  @GrpcMethod('AdminService', 'RunBroadcastPipeline')
+  async runBroadcastPipeline() {
+    const summary = await this.broadcasts.tick();
+    return { success: true, summaryJson: JSON.stringify(summary) };
   }
 }

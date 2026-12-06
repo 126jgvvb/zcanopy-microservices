@@ -77,15 +77,25 @@ export class DemandGapService {
     const groups = this.aggregate(audited, alerts.weakScoreThreshold, alerts.weakRatio);
 
     let qualifying = 0;
+    let failed = 0;
     for (const group of groups.values()) {
-      const gap = await this.upsert(group, alerts);
-      if (gap) qualifying += 1;
+      try {
+        const gap = await this.upsert(group, alerts);
+        if (gap) qualifying += 1;
+      } catch (err) {
+        // One malformed or racing group must not abandon the rest of the window,
+        // and must not stop stale gaps from being expired below.
+        failed += 1;
+        this.logger.warn(`Demand gap ${group.areaKey} failed: ${(err as Error).message}`);
+      }
     }
 
-    await this.expireStale(since);
+    await this.expireStale(since).catch((err: Error) => this.logger.warn(`Gap expiry skipped: ${err.message}`));
+
+    if (failed) this.logger.warn(`Demand gap refresh: ${failed} of ${groups.size} groups failed`);
 
     if (groups.size) {
-      this.logger.log(`Demand gaps refreshed: groups=${groups.size} qualifying=${qualifying} from ${audited.length} searches`);
+      this.logger.log(`Demand gaps refreshed: groups=${groups.size} qualifying=${qualifying} failed=${failed} from ${audited.length} searches`);
     }
     return { gaps: groups.size, qualifying };
   }

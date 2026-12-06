@@ -2,7 +2,13 @@ syntax="proto3";
 
 package admin.v1;
 
-service AdminService {
+service AdminService {  rpc CreateNotificationBroadcast (CreateNotificationBroadcastRequest) returns (NotificationBroadcastActionResponse);
+  rpc GetNotificationBroadcasts (GetNotificationBroadcastsRequest) returns (GetNotificationBroadcastsResponse);
+  rpc GetNotificationBroadcast (GetNotificationBroadcastRequest) returns (GetNotificationBroadcastResponse);
+  rpc CancelNotificationBroadcast (CancelNotificationBroadcastRequest) returns (CancelNotificationBroadcastResponse);
+  rpc RetryNotificationBroadcast (RetryNotificationBroadcastRequest) returns (RetryNotificationBroadcastResponse);
+  rpc RunBroadcastPipeline (RunBroadcastPipelineRequest) returns (RunBroadcastPipelineResponse);
+
   rpc GetCommissions (GetCommissionsRequest) returns (GetCommissionsResponse);
   rpc RegisterAdmin (RegisterAdminRequest) returns (RegisterAdminResponse);
   rpc LoginAdmin (LoginAdminRequest) returns (LoginAdminResponse);
@@ -861,4 +867,116 @@ message UpdateTierPriceRequest {
 message UpdateTierPriceResponse {
   bool success = 1;
   string message = 2;
+}
+
+message CreateNotificationBroadcastRequest {
+  string title = 1;
+  string body = 2;
+  string type = 3;
+  string audience = 4;
+  string channelsJson = 5;
+  string targetingJson = 6;
+  string imageUrl = 7;
+  string deepLink = 8;
+  bool dryRun = 9;
+  string createdById = 10;
+  string createdByEmail = 11;
+}
+
+message NotificationBroadcastActionResponse {
+  bool success = 1;
+  string broadcastId = 2;
+  int32 recipients = 3;
+  string channelsJson = 4;
+}
+
+message GetNotificationBroadcastsRequest {
+  int32 page = 1;
+  int32 limit = 2;
+  string status = 3;
+}
+
+message NotificationBroadcastEntry {
+  string id = 1;
+  string title = 2;
+  string body = 3;
+  string type = 4;
+  string audience = 5;
+  string channelsJson = 6;
+  string targetingJson = 7;
+  string status = 8;
+  int32 recipientTotal = 9;
+  int32 sentCount = 10;
+  int32 failedCount = 11;
+  int32 skippedCount = 12;
+  string countersJson = 13;
+  bool dryRun = 14;
+  string imageUrl = 15;
+  string deepLink = 16;
+  string createdByEmail = 17;
+  string createdAt = 18;
+  string startedAt = 19;
+  string completedAt = 20;
+}
+
+message GetNotificationBroadcastsResponse {
+  repeated NotificationBroadcastEntry broadcasts = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 limit = 4;
+}
+
+message GetNotificationBroadcastRequest {
+  string id = 1;
+  int32 page = 2;
+  int32 limit = 3;
+  string status = 4;
+}
+
+message BroadcastRecipientEntry {
+  string id = 1;
+  string recipientKey = 2;
+  string recipientType = 3;
+  string name = 4;
+  string email = 5;
+  string phone = 6;
+  string status = 7;
+  int32 attemptCount = 8;
+  string lastError = 9;
+  string channelsJson = 10;
+  string dispatchedAt = 11;
+}
+
+message GetNotificationBroadcastResponse {
+  NotificationBroadcastEntry broadcast = 1;
+  repeated BroadcastRecipientEntry recipients = 2;
+  int32 total = 3;
+  int32 page = 4;
+  int32 limit = 5;
+  string breakdownJson = 6;
+}
+
+message CancelNotificationBroadcastRequest {
+  string id = 1;
+}
+
+message CancelNotificationBroadcastResponse {
+  bool success = 1;
+  int32 skipped = 2;
+}
+
+message RetryNotificationBroadcastRequest {
+  string id = 1;
+}
+
+message RetryNotificationBroadcastResponse {
+  bool success = 1;
+  int32 requeued = 2;
+}
+
+message RunBroadcastPipelineRequest {}
+
+message RunBroadcastPipelineResponse {
+  bool success = 1;
+  string summaryJson = 2;
 }

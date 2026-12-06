@@ -38,6 +38,8 @@ service CustomerService {
   rpc DeactivatePushTokens (DeactivatePushTokensRequest) returns (DeactivatePushTokensResponse);
   rpc ClaimDeviceNotifications (ClaimDeviceNotificationsRequest) returns (ClaimDeviceNotificationsResponse);
   rpc DeliverMatchAlert (DeliverMatchAlertRequest) returns (DeliverMatchAlertResponse);
+  rpc GetCustomerDevices (GetCustomerDevicesRequest) returns (GetCustomerDevicesResponse);
+  rpc GetCustomerPushTokens (GetCustomerPushTokensRequest) returns (GetCustomerPushTokensResponse);
 }
 
 message RegisterCustomerRequest {
@@ -423,6 +425,7 @@ message CustomerSummary {
   string authProvider = 7;
   bool isActive = 8;
   int64 createdAt = 9;
+  int32 pushDeviceCount = 10;
 }
 
 message GetAllCustomersResponse {
@@ -576,4 +579,38 @@ message DeliverMatchAlertResponse {
   bool inbox = 2;
   bool push = 4;
   string message = 3;
+  // Per-channel outcome so the queue can record which leg failed and retry only
+  // when nothing landed.
+  string channelsJson = 5;
+}
+
+message GetCustomerDevicesRequest {
+  string customerId = 1;
+}
+
+message CustomerDevice {
+  string deviceId = 1;
+  string platform = 2;
+  string tokenPrefix = 3;
+  bool isActive = 4;
+  int32 activeTokens = 5;
+  string lastUsedAt = 6;
+  string createdAt = 7;
+}
+
+message GetCustomerDevicesResponse {
+  string customerId = 1;
+  repeated CustomerDevice devices = 2;
+  int32 totalTokens = 3;
+  int32 activeTokens = 4;
+}
+
+message GetCustomerPushTokensRequest {
+  string customerId = 1;
+  string deviceId = 2;
+}
+
+message GetCustomerPushTokensResponse {
+  repeated string tokens = 1;
+  int32 count = 2;
 }

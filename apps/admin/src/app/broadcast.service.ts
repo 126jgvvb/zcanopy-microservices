@@ -1,0 +1,800 @@
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, In, Repository } from 'typeorm';
+import { ClientProxy } from '@nestjs/microservices';
+import Redis from 'ioredis';
+import { firstValueFrom, timeout } from 'rxjs';
+import {
+  BROADCAST_CHANNELS,
+  NotificationBroadcastEntity,
+  type BroadcastChannel,
+} from '../entity/notification-broadcast.entity';
+import { NotificationRecipientEntity } from '../entity/notification-recipient.entity';
+import { runChannels } from './channel-runner';
+
+export interface CreateBroadcastDto {
+  title?: string;
+  body?: string;
+  type?: string;
+  audience?: string;
+  channels?: string[];
+  targets?: { customers?: string[]; brokers?: string[] };
+  imageUrl?: string;
+  deepLink?: string;
+  dryRun?: boolean;
+  createdById?: string;
+  createdByEmail?: string;
+}
+
+const AUDIENCES = ['all', 'customers', 'brokers', 'individuals'];
+const PAGE_SIZE = 200;
+const LEASE_KEY = 'jobs:admin:broadcast:lease';
+
+function envInt(name: string, fallback: number): number {
+  const parsed = Number(process.env[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * Admin broadcast pipeline: audience -> recipient queue -> per-recipient,
+ * per-channel dispatch.
+ *
+ * Isolation is the whole design:
+ *  - a recipient whose push fails still gets the email, the SMS and the inbox row
+ *  - one recipient failing (bad address, provider 500) never aborts the batch
+ *  - a channel with no data for that recipient (no phone, no token) is reported
+ *    as failed-but-expected rather than crashing the row
+ *  - the ledger write and the roll-up refresh are both best-effort so a
+ *    notification is never "lost" because bookkeeping hiccuped
+ */
+@Injectable()
+export class BroadcastService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(BroadcastService.name);
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private redis: Redis | null = null;
+  private readonly leaseOwner = `${process.env.HOSTNAME || 'admin'}-${Math.random().toString(36).slice(2, 8)}`;
+  private running = false;
+
+  constructor(
+    @InjectRepository(NotificationBroadcastEntity)
+    private readonly broadcasts: Repository<NotificationBroadcastEntity>,
+    @InjectRepository(NotificationRecipientEntity)
+    private readonly recipients: Repository<NotificationRecipientEntity>,
+    private readonly dataSource: DataSource,
+    @Inject('CUSTOMER_CLIENT') private readonly customerClient: any,
+    @Inject('BROKER_CLIENT') private readonly brokerClient: any,
+    // Same Redis transport the admin service already uses for
+    // send_admin_message_email/_sms, so the notification app's subscribers see it.
+    @Inject('REDIS_CLIENT') private readonly notificationClient: ClientProxy,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    if (process.env.BROADCAST_JOBS_ENABLED === 'false') return;
+
+    this.redis = new Redis({
+      host: process.env.REDIS_HOST || 'localhost',
+      port: Number(process.env.REDIS_PORT) || 6379,
+      password: process.env.REDIS_PASSWORD || undefined,
+      db: Number(process.env.REDIS_DB) || 0,
+      connectTimeout: 10_000,
+      retryStrategy: (times) => Math.min(times * 500, 5000),
+      maxRetriesPerRequest: 3,
+    });
+    this.redis.on('error', (err: Error) => this.logger.warn(`Broadcast Redis error: ${err.message}`));
+
+    const seconds = envInt('BROADCAST_TICK_SECONDS', 20);
+    this.timer = setInterval(() => {
+      this.tick().catch((err: Error) => this.logger.error(`Broadcast tick failed: ${err.message}`));
+    }, seconds * 1000);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    if (this.redis) await this.redis.quit().catch(() => undefined);
+  }
+
+  // ------------------------------------------------------------------ API
+
+  async createBroadcast(dto: CreateBroadcastDto): Promise<{ success: boolean; id: string; recipients: number; channels: string[] }> {
+    const title = String(dto.title ?? '').trim();
+    const body = String(dto.body ?? '').trim();
+    if (!title || !body) throw new BadRequestException('title and body are required');
+    if (title.length > 120) throw new BadRequestException('title is too long (max 120 characters)');
+    if (body.length > 2000) throw new BadRequestException('body is too long (max 2000 characters)');
+
+    const audience = String(dto.audience ?? 'all').trim().toLowerCase();
+    if (!AUDIENCES.includes(audience)) throw new BadRequestException(`audience must be one of ${AUDIENCES.join(', ')}`);
+
+    const targets = dto.targets ?? {};
+    const individualCount =
+      this.unique((targets.customers ?? []).map(String)).length + this.unique((targets.brokers ?? []).map(String)).length;
+    const channels = this.normalizeChannels(dto.channels, audience, individualCount);
+
+    if (audience === 'individuals') {
+      const customers = this.unique((targets.customers ?? []).map(String));
+      const brokers = this.unique((targets.brokers ?? []).map(String));
+      if (!customers.length && !brokers.length) {
+        throw new BadRequestException('individuals audience needs customer ids or broker codes');
+      }
+      if (customers.length + brokers.length > 5000) {
+        throw new BadRequestException('too many individual targets — use an audience category instead');
+      }
+    }
+
+    const row = await this.broadcasts.save(
+      this.broadcasts.create({
+        title,
+        body,
+        type: String(dto.type ?? 'announcement').trim() || 'announcement',
+        audience: audience as NotificationBroadcastEntity['audience'],
+        channelsJson: JSON.stringify(channels),
+        targetingJson: JSON.stringify({
+          customers: this.unique((targets.customers ?? []).map(String)),
+          brokers: this.unique((targets.brokers ?? []).map(String)),
+        }),
+        status: 'queued',
+        dryRun: Boolean(dto.dryRun),
+        imageUrl: String(dto.imageUrl ?? '').trim(),
+        deepLink: String(dto.deepLink ?? '').trim(),
+        createdById: String(dto.createdById ?? ''),
+        createdByEmail: String(dto.createdByEmail ?? ''),
+      }),
+    );
+
+    // Individuals are cheap and expected to be visible immediately; category
+    // audiences are expanded by the dispatcher in pages.
+    let queued = 0;
+    if (audience === 'individuals') {
+      queued = await this.expandIndividuals(row);
+      row.expanded = true;
+      row.recipientTotal = queued;
+      await this.broadcasts.save(row);
+    }
+
+    this.logger.log(
+      `Broadcast ${row.id} created audience=${audience} channels=${channels.join(',')} queued=${queued}${row.dryRun ? ' (dry run)' : ''}`,
+    );
+    return { success: true, id: row.id, recipients: queued, channels };
+  }
+
+  private normalizeChannels(input?: string[], audience = 'all', individualCount = 0): BroadcastChannel[] {
+    const requested = (input ?? []).map((channel) => String(channel).trim().toLowerCase());
+    const valid = BROADCAST_CHANNELS.filter((channel) => requested.includes(channel));
+    if (!valid.length) throw new BadRequestException(`select at least one channel: ${BROADCAST_CHANNELS.join(', ')}`);
+
+    // Carrier metering rule carried over from the previous broadcast endpoint:
+    // SMS is never fanned out to a whole category. It stays available for a
+    // short explicit list, and BROADCAST_ALLOW_SMS_FANOUT overrides it.
+    if (valid.includes('sms') && process.env.BROADCAST_ALLOW_SMS_FANOUT !== 'true') {
+      const cap = envInt('BROADCAST_SMS_INDIVIDUAL_CAP', 100);
+      if (audience !== 'individuals' || individualCount > cap) {
+        throw new BadRequestException(
+          `SMS can only be sent to at most ${cap} individually selected recipients, not to a whole category. Use push, email or in-app to broadcast.`,
+        );
+      }
+    }
+    return [...valid];
+  }
+
+  private unique(values: string[]): string[] {
+    return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+  }
+
+  async listBroadcasts(query: { page?: number; limit?: number; status?: string }): Promise<{
+    broadcasts: NotificationBroadcastEntity[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
+    const qb = this.broadcasts.createQueryBuilder('broadcast').orderBy('broadcast.createdAt', 'DESC');
+    if (query.status) qb.andWhere('broadcast.status = :status', { status: query.status });
+    const [broadcasts, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
+    return { broadcasts, total, page, limit };
+  }
+
+  async getBroadcast(id: string, query: { page?: number; limit?: number; status?: string } = {}) {
+    const broadcast = await this.broadcasts.findOne({ where: { id: String(id ?? '') } });
+    if (!broadcast) throw new BadRequestException('Broadcast not found');
+
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 25));
+    const qb = this.recipients
+      .createQueryBuilder('recipient')
+      .where('recipient.broadcastId = :id', { id: broadcast.id })
+      .orderBy('recipient.createdAt', 'DESC');
+    if (query.status) qb.andWhere('recipient.status = :status', { status: query.status });
+    const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
+
+    return {
+      broadcast,
+      recipients: rows.map((row) => ({
+        id: row.id,
+        recipientKey: row.recipientKey,
+        recipientType: row.recipientType,
+        name: row.name,
+        email: row.email,
+        phone: row.phone,
+        status: row.status,
+        attemptCount: row.attemptCount,
+        lastError: row.lastError,
+        channelsJson: row.channelsJson,
+        dispatchedAt: row.dispatchedAt,
+      })),
+      total,
+      page,
+      limit,
+      breakdown: await this.breakdown(broadcast.id),
+    };
+  }
+
+  private async breakdown(broadcastId: string): Promise<Record<string, number>> {
+    const rows = await this.recipients
+      .createQueryBuilder('recipient')
+      .select('recipient.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .where('recipient.broadcastId = :broadcastId', { broadcastId })
+      .groupBy('recipient.status')
+      .getRawMany<{ status: string; count: string }>();
+
+    const out: Record<string, number> = {};
+    for (const row of rows) out[row.status] = Number(row.count ?? 0);
+    return out;
+  }
+
+  async cancelBroadcast(id: string): Promise<{ success: boolean; skipped: number }> {
+    const broadcast = await this.broadcasts.findOne({ where: { id: String(id ?? '') } });
+    if (!broadcast) throw new BadRequestException('Broadcast not found');
+
+    const pending = await this.recipients.update(
+      { broadcastId: broadcast.id, status: In(['pending', 'processing']) },
+      { status: 'skipped', lastError: 'cancelled by admin' },
+    );
+    broadcast.status = 'cancelled';
+    broadcast.completedAt = new Date();
+    await this.broadcasts.save(broadcast);
+    return { success: true, skipped: Number(pending.affected ?? 0) };
+  }
+
+  async retryBroadcast(id: string): Promise<{ success: boolean; requeued: number }> {
+    const broadcast = await this.broadcasts.findOne({ where: { id: String(id ?? '') } });
+    if (!broadcast) throw new BadRequestException('Broadcast not found');
+
+    const requeued = await this.recipients.update(
+      { broadcastId: broadcast.id, status: In(['failed', 'partial']) },
+      { status: 'pending', nextAttemptAt: new Date(), lastError: '' },
+    );
+    broadcast.status = 'queued';
+    broadcast.completedAt = null;
+    await this.broadcasts.save(broadcast);
+    this.logger.log(`Broadcast ${broadcast.id} retried: ${requeued.affected ?? 0} recipient(s) re-queued`);
+    return { success: true, requeued: Number(requeued.affected ?? 0) };
+  }
+
+  // -------------------------------------------------------------- pipeline
+
+  private async acquireLease(): Promise<boolean> {
+    if (!this.redis) return true;
+    try {
+      return (await this.redis.set(LEASE_KEY, this.leaseOwner, 'EX', envInt('BROADCAST_LEASE_SECONDS', 55), 'NX')) === 'OK';
+    } catch {
+      return true;
+    }
+  }
+
+  private async releaseLease(): Promise<void> {
+    if (!this.redis) return;
+    try {
+      await this.redis.eval(
+        `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`,
+        1,
+        LEASE_KEY,
+        this.leaseOwner,
+      );
+    } catch {
+      /* expires on its own */
+    }
+  }
+
+  async tick(): Promise<Record<string, unknown>> {
+    if (this.running) return { skipped: 'already-running' };
+    if (!(await this.acquireLease())) return { skipped: 'leased' };
+
+    this.running = true;
+    const deadline = Date.now() + envInt('BROADCAST_TICK_BUDGET_MS', 25_000);
+    let expanded = 0;
+    let dispatched = 0;
+
+    try {
+      const active = await this.broadcasts.find({
+        where: { status: In(['queued', 'running']) },
+        order: { createdAt: 'ASC' },
+        take: 10,
+      });
+
+      for (const broadcast of active) {
+        if (Date.now() > deadline) break;
+        try {
+          if (!broadcast.expanded) expanded += await this.expand(broadcast);
+          broadcast.status = 'running';
+          if (!broadcast.startedAt) broadcast.startedAt = new Date();
+          await this.broadcasts.save(broadcast);
+          dispatched += await this.drain(broadcast);
+        } catch (err) {
+          // One broken broadcast must not stall the queue behind it.
+          this.logger.error(`Broadcast ${broadcast.id} pass failed: ${(err as Error).message}`);
+        }
+      }
+
+      await this.finalise(active.map((row) => row.id));
+      return { broadcasts: active.length, expanded, dispatched };
+    } finally {
+      this.running = false;
+      await this.releaseLease();
+    }
+  }
+
+  /** Pages the audience into recipient rows, a chunk per tick. */
+  private async expand(broadcast: NotificationBroadcastEntity): Promise<number> {
+    if (broadcast.audience === 'individuals') {
+      const added = await this.expandIndividuals(broadcast);
+      broadcast.expanded = true;
+      broadcast.customersDone = true;
+      broadcast.brokersDone = true;
+      return added;
+    }
+
+    const cap = envInt('BROADCAST_MAX_RECIPIENTS', 25_000);
+    const wantsCustomers = broadcast.audience === 'all' || broadcast.audience === 'customers';
+    const wantsBrokers = broadcast.audience === 'all' || broadcast.audience === 'brokers';
+    let added = 0;
+
+    if (wantsCustomers && !broadcast.customersDone && broadcast.recipientTotal < cap) {
+      const page = (broadcast.customerPage || 0) + 1;
+      const outcome = await this.fetchCustomers(broadcast, page, cap);
+      broadcast.customerPage = page;
+      added += outcome.added;
+      if (outcome.exhausted || broadcast.recipientTotal + added >= cap) broadcast.customersDone = true;
+    }
+
+    if (wantsBrokers && !broadcast.brokersDone && broadcast.recipientTotal + added < cap) {
+      const page = (broadcast.brokerPage || 0) + 1;
+      const outcome = await this.fetchBrokers(broadcast, page, cap);
+      broadcast.brokerPage = page;
+      added += outcome.added;
+      if (outcome.exhausted || broadcast.recipientTotal + added >= cap) broadcast.brokersDone = true;
+    }
+
+    broadcast.recipientTotal = Number(broadcast.recipientTotal || 0) + added;
+    broadcast.expanded = (!wantsCustomers || broadcast.customersDone) && (!wantsBrokers || broadcast.brokersDone);
+    return added;
+  }
+
+  private async fetchCustomers(
+    broadcast: NotificationBroadcastEntity,
+    page: number,
+    cap: number,
+  ): Promise<{ added: number; exhausted: boolean }> {
+    let customers: Array<Record<string, unknown>> = [];
+
+    try {
+      const response: any = await firstValueFrom(
+        this.customerClient
+          .getService('CustomerService')
+          .getAllCustomers({ page, limit: PAGE_SIZE, search: '' })
+          .pipe(timeout(10_000)),
+      );
+      customers = Array.isArray(response?.customers) ? response.customers : [];
+    } catch (err) {
+      this.logger.warn(`Broadcast ${broadcast.id}: customer page ${page} failed: ${(err as Error).message}`);
+      // Treat a failed page as terminal rather than retrying it every tick and
+      // stalling the rest of the audience behind it.
+      return { added: 0, exhausted: true };
+    }
+
+    const rows = customers
+      .map((customer) => {
+        const id = String(customer.id ?? '').trim();
+        if (!id) return null;
+        return this.recipients.create({
+          broadcastId: broadcast.id,
+          recipientType: 'customer',
+          recipientKey: `customer:${id}`,
+          customerId: id,
+          name: `${String(customer.firstName ?? '')} ${String(customer.lastName ?? '')}`.trim() || String(customer.email ?? ''),
+          email: String(customer.email ?? ''),
+          phone: String(customer.phoneNumber ?? ''),
+          status: broadcast.dryRun ? 'skipped' : 'pending',
+          lastError: broadcast.dryRun ? 'dry run' : '',
+          nextAttemptAt: new Date(),
+        });
+      })
+      .filter(Boolean)
+      .slice(0, Math.max(0, cap - broadcast.recipientTotal)) as NotificationRecipientEntity[];
+
+    if (rows.length) await this.insertIgnore(rows);
+    return { added: rows.length, exhausted: customers.length < PAGE_SIZE };
+  }
+
+  private async fetchBrokers(
+    broadcast: NotificationBroadcastEntity,
+    page: number,
+    cap: number,
+  ): Promise<{ added: number; exhausted: boolean }> {
+    let brokers: Array<Record<string, unknown>> = [];
+
+    try {
+      const response: any = await firstValueFrom(
+        this.brokerClient.getService('BrokerService').GetAllBrokers({ page, limit: PAGE_SIZE }).pipe(timeout(10_000)),
+      );
+      brokers = Array.isArray(response?.brokers) ? response.brokers : [];
+    } catch (err) {
+      this.logger.warn(`Broadcast ${broadcast.id}: broker page ${page} failed: ${(err as Error).message}`);
+      return { added: 0, exhausted: true };
+    }
+
+    const rows = brokers
+      .map((broker) => {
+        const code = String(broker.brokerCode ?? '').trim();
+        if (!code) return null;
+        return this.recipients.create({
+          broadcastId: broadcast.id,
+          recipientType: 'broker',
+          recipientKey: `broker:${code}`,
+          brokerCode: code,
+          name: String(broker.brokerBrandName ?? broker.title ?? broker.username ?? ''),
+          email: String(broker.email ?? ''),
+          phone: String(broker.phoneNumber ?? ''),
+          status: broadcast.dryRun ? 'skipped' : 'pending',
+          lastError: broadcast.dryRun ? 'dry run' : '',
+          nextAttemptAt: new Date(),
+        });
+      })
+      .filter(Boolean)
+      .slice(0, Math.max(0, cap - broadcast.recipientTotal)) as NotificationRecipientEntity[];
+
+    if (rows.length) await this.insertIgnore(rows);
+    return { added: rows.length, exhausted: brokers.length < PAGE_SIZE };
+  }
+
+  private async expandIndividuals(broadcast: NotificationBroadcastEntity): Promise<number> {
+    let targeting: { customers?: string[]; brokers?: string[] } = {};
+    try {
+      targeting = JSON.parse(broadcast.targetingJson) as typeof targeting;
+    } catch {
+      targeting = {};
+    }
+
+    const rows: NotificationRecipientEntity[] = [];
+
+    for (const id of this.unique((targeting.customers ?? []).map(String))) {
+      let profile: Record<string, unknown> | null = null;
+      try {
+        const response: any = await firstValueFrom(
+          this.customerClient.getService('CustomerService').GetProfile({ customerId: id }).pipe(timeout(6000)),
+        );
+        profile = response?.customer ?? response ?? null;
+      } catch (err) {
+        this.logger.warn(`Individual customer ${id} lookup failed: ${(err as Error).message}`);
+      }
+      rows.push(
+        this.recipients.create({
+          broadcastId: broadcast.id,
+          recipientType: 'customer',
+          recipientKey: `customer:${id}`,
+          customerId: id,
+          name: profile ? `${String(profile.firstName ?? '')} ${String(profile.lastName ?? '')}`.trim() : '',
+          email: profile ? String(profile.email ?? '') : '',
+          phone: profile ? String(profile.phoneNumber ?? '') : '',
+          status: broadcast.dryRun ? 'skipped' : 'pending',
+          lastError: broadcast.dryRun ? 'dry run' : '',
+          nextAttemptAt: new Date(),
+        }),
+      );
+    }
+
+    for (const code of this.unique((targeting.brokers ?? []).map(String))) {
+      let broker: Record<string, unknown> | null = null;
+      try {
+        const response: any = await firstValueFrom(
+          this.brokerClient.getService('BrokerService').GetBrokerByCode({ brokerCode: code }).pipe(timeout(6000)),
+        );
+        broker = response?.broker ?? response ?? null;
+      } catch (err) {
+        this.logger.warn(`Individual broker ${code} lookup failed: ${(err as Error).message}`);
+      }
+      rows.push(
+        this.recipients.create({
+          broadcastId: broadcast.id,
+          recipientType: 'broker',
+          recipientKey: `broker:${code}`,
+          brokerCode: code,
+          name: broker ? String(broker.brokerBrandName ?? broker.username ?? '') : '',
+          email: broker ? String(broker.email ?? '') : '',
+          phone: broker ? String(broker.phoneNumber ?? '') : '',
+          status: broadcast.dryRun ? 'skipped' : 'pending',
+          lastError: broadcast.dryRun ? 'dry run' : '',
+          nextAttemptAt: new Date(),
+        }),
+      );
+    }
+
+    if (rows.length) await this.insertIgnore(rows);
+    return rows.length;
+  }
+
+  private async insertIgnore(rows: NotificationRecipientEntity[]): Promise<void> {
+    // Chunked insert keeps the statement (and memory) bounded on large audiences.
+    for (let index = 0; index < rows.length; index += 500) {
+      await this.recipients
+        .createQueryBuilder()
+        .insert()
+        .into(NotificationRecipientEntity)
+        .values(rows.slice(index, index + 500))
+        .orIgnore()
+        .execute();
+    }
+  }
+
+  private async drain(broadcast: NotificationBroadcastEntity): Promise<number> {
+    const table = this.recipients.metadata.tableName;
+    let claimed: NotificationRecipientEntity[] = [];
+
+    try {
+      claimed = await this.recipients.query(
+        `WITH picked AS (
+           SELECT id FROM "${table}"
+           WHERE "broadcastId" = $1 AND status = 'pending' AND "nextAttemptAt" <= NOW()
+           ORDER BY "nextAttemptAt" ASC
+           LIMIT $2
+           FOR UPDATE SKIP LOCKED
+         )
+         UPDATE "${table}" r
+         SET status = 'processing', "attemptCount" = r."attemptCount" + 1
+         FROM picked p WHERE r.id = p.id
+         RETURNING r.*`,
+        [broadcast.id, envInt('BROADCAST_BATCH_SIZE', 25)],
+      );
+    } catch (err) {
+      this.logger.warn(`Broadcast claim failed for ${broadcast.id}: ${(err as Error).message}`);
+      return 0;
+    }
+
+    if (!claimed.length) return 0;
+
+    const channels = this.normalizeChannelsSafe(broadcast.channelsJson);
+    let processed = 0;
+
+    for (const recipient of claimed) {
+      try {
+        await this.dispatch(broadcast, recipient, channels);
+      } catch (err) {
+        // Never let one recipient abort the rest of the batch.
+        this.logger.error(`Broadcast ${broadcast.id} recipient ${recipient.recipientKey} crashed: ${(err as Error).message}`);
+        await this.recipients
+          .update(
+            { id: recipient.id },
+            {
+              status: Number(recipient.attemptCount) >= 4 ? 'failed' : 'pending',
+              lastError: (err as Error).message,
+              nextAttemptAt: new Date(Date.now() + 60_000 * Math.max(1, Number(recipient.attemptCount ?? 1))),
+            },
+          )
+          .catch(() => undefined);
+      }
+      processed += 1;
+    }
+
+    return processed;
+  }
+
+  private normalizeChannelsSafe(raw: string): BroadcastChannel[] {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      const list = Array.isArray(parsed) ? parsed.map(String) : [];
+      return BROADCAST_CHANNELS.filter((channel) => list.includes(channel));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Every channel for one recipient, independently. */
+  private async dispatch(
+    broadcast: NotificationBroadcastEntity,
+    recipient: NotificationRecipientEntity,
+    channels: BroadcastChannel[],
+  ): Promise<void> {
+    const isBroker = recipient.recipientType === 'broker';
+    const dataJson = JSON.stringify({
+      broadcastId: broadcast.id,
+      type: broadcast.type,
+      deepLink: broadcast.deepLink,
+      imageUrl: broadcast.imageUrl,
+      ...(broadcast.deepLink ? { deepLink: broadcast.deepLink } : {}),
+    });
+
+    const push = async () => {
+      if (isBroker) {
+        const tokens = await this.brokerTokens(String(recipient.brokerCode ?? ''));
+        if (!tokens.length) return { success: false, message: 'no registered devices' };
+        await this.notificationClient.emit('send_broker_fcm_notification', {
+          brokerCode: recipient.brokerCode,
+          title: broadcast.title,
+          body: broadcast.body,
+          tokens,
+          data: { type: broadcast.type, broadcastId: broadcast.id },
+        });
+        return { success: true, message: `push -> ${tokens.length} device(s)` };
+      }
+
+      const tokens = await this.customerTokens(String(recipient.customerId ?? ''));
+      if (!tokens.length) return { success: false, message: 'no registered devices' };
+      await this.notificationClient.emit('send_fcm_notification', {
+        customerId: recipient.customerId,
+        tokens,
+        title: broadcast.title,
+        body: broadcast.body,
+        imageUrl: broadcast.imageUrl,
+        badge: 1,
+        data: { type: broadcast.type, broadcastId: broadcast.id, deepLink: broadcast.deepLink },
+      });
+      return { success: true, message: `push -> ${tokens.length} device(s)` };
+    };
+
+    const email = async () => {
+      if (!recipient.email) return { success: false, message: 'no email on file' };
+      await this.notificationClient.emit('send_admin_message_email', {
+        recipientEmail: recipient.email,
+        recipientName: recipient.name,
+        subject: broadcast.title,
+        body: broadcast.body,
+      });
+      return { success: true, message: `email -> ${recipient.email}` };
+    };
+
+    const sms = async () => {
+      if (!recipient.phone) return { success: false, message: 'no phone on file' };
+      await this.notificationClient.emit('send_admin_message_sms', {
+        recipientPhone: recipient.phone,
+        recipientName: recipient.name,
+        body: broadcast.body,
+      });
+      return { success: true, message: `sms -> ${recipient.phone}` };
+    };
+
+    // The in-app inbox is a different channel from push: a device with no token
+    // still gets the message waiting inside the app.
+    const inbox = async () => {
+      if (isBroker) {
+        await this.notificationClient.emit('save_broker_notification', {
+          brokerCode: recipient.brokerCode,
+          type: broadcast.type,
+          channel: 'inbox',
+          title: broadcast.title,
+          content: broadcast.body,
+        });
+        return { success: true, message: 'broker inbox' };
+      }
+      if (!recipient.customerId) return { success: false, message: 'no customer id' };
+      const response: any = await firstValueFrom(
+        this.customerClient
+          .getService('CustomerService')
+          .CreateNotification({
+            customerId: recipient.customerId,
+            title: broadcast.title,
+            body: broadcast.body,
+            type: broadcast.type,
+            dataJson,
+          })
+          .pipe(timeout(8000)),
+      );
+      if (response && response.success === false) return { success: false, message: response.message || 'inbox rejected' };
+      return { success: true, message: 'customer inbox' };
+    };
+
+    const runners: Record<string, () => Promise<unknown>> = { inbox, push, email, sms };
+    const selected: Record<string, () => Promise<unknown>> = {};
+    for (const channel of channels) selected[channel] = runners[channel];
+
+    const report = await runChannels(
+      this.logger,
+      `broadcast ${broadcast.id} ${recipient.recipientKey}`,
+      selected,
+    );
+
+    const status = report.allOk ? 'sent' : report.anyOk ? 'partial' : 'failed';
+    await this.recipients
+      .update(
+        { id: recipient.id },
+        {
+          status,
+          dispatchedAt: new Date(),
+          channelsJson: JSON.stringify(report.outcomes),
+          lastError: status === 'sent' ? '' : report.failed.join(','),
+          nextAttemptAt: new Date(Date.now() + 5 * 60_000),
+        },
+      )
+      .catch((err: Error) => this.logger.warn(`Recipient ledger update failed: ${err.message}`));
+  }
+
+  private async customerTokens(customerId: string): Promise<string[]> {
+    if (!customerId) return [];
+    try {
+      const response: any = await firstValueFrom(
+        this.customerClient.getService('CustomerService').GetCustomerPushTokens({ customerId }).pipe(timeout(6000)),
+      );
+      return Array.isArray(response?.tokens) ? response.tokens.map(String) : [];
+    } catch (err) {
+      this.logger.warn(`Customer token lookup failed for ${customerId}: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
+  private async brokerTokens(brokerCode: string): Promise<string[]> {
+    if (!brokerCode) return [];
+    try {
+      const response: any = await firstValueFrom(
+        this.brokerClient.getService('BrokerService').GetBrokerFcmTokens({ brokerCode }).pipe(timeout(6000)),
+      );
+      return Array.isArray(response?.tokens) ? response.tokens.map(String) : [];
+    } catch (err) {
+      this.logger.warn(`Broker token lookup failed for ${brokerCode}: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
+  /** Refreshes the roll-up and closes out finished broadcasts. */
+  private async finalise(broadcastIds: string[]): Promise<void> {
+    if (!broadcastIds.length) return;
+
+    for (const id of broadcastIds) {
+      try {
+        const table = this.recipients.metadata.tableName;
+        const [row] = await this.dataSource.query(
+          `SELECT
+             COUNT(*) FILTER (WHERE status = 'sent') AS sent,
+             COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+             COUNT(*) FILTER (WHERE status = 'skipped') AS skipped,
+             COUNT(*) FILTER (WHERE status IN ('pending','processing')) AS remaining,
+             COUNT(*) AS total
+           FROM "${table}" WHERE "broadcastId" = $1`,
+          [id],
+        );
+
+        const sent = Number(row?.sent ?? 0);
+        const failed = Number(row?.failed ?? 0);
+        const skipped = Number(row?.skipped ?? 0);
+        const remaining = Number(row?.remaining ?? 0);
+        const total = Number(row?.total ?? 0);
+
+        const patch: Partial<NotificationBroadcastEntity> = {
+          sentCount: sent,
+          failedCount: failed,
+          skippedCount: skipped,
+          recipientTotal: total,
+          countersJson: JSON.stringify({ sent, failed, skipped, remaining }),
+        };
+
+        if (remaining === 0) {
+          const broadcast = await this.broadcasts.findOne({ where: { id } });
+          if (broadcast?.expanded && broadcast.status !== 'cancelled') {
+            patch.status = failed && !sent ? 'failed' : 'completed';
+            patch.completedAt = new Date();
+          }
+        }
+
+        await this.broadcasts.update({ id }, patch);
+      } catch (err) {
+        this.logger.warn(`Broadcast roll-up failed for ${id}: ${(err as Error).message}`);
+      }
+    }
+  }
+}

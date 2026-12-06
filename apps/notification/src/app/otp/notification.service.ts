@@ -899,6 +899,36 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Persists an in-app inbox row for a broker without sending on any other
+   * channel. Used by admin broadcasts where the admin picked "in-app" only.
+   */
+  async saveBrokerNotification(payload: {
+    brokerCode?: string;
+    type?: string;
+    title?: string;
+    content?: string;
+    channel?: string;
+  }) {
+    const brokerCode = String(payload.brokerCode || '').trim();
+    const title = String(payload.title || '').trim();
+    if (!brokerCode || !title) return { success: false, message: 'brokerCode and title are required' };
+
+    await this.saveNotification({
+      type: String(payload.type || 'announcement'),
+      channel: 'inbox',
+      title,
+      content: String(payload.content || ''),
+      recipient: brokerCode,
+      // A stored inbox row has no provider receipt, so report success to keep the
+      // dispatcher's channel accounting honest.
+      result: { success: true, messageId: '' },
+      brokerCode,
+    });
+    this.logger.log(`Broker inbox row stored for ${brokerCode}: ${title}`);
+    return { success: true, message: 'inbox row stored' };
+  }
+
+  /**
    * Aggregate demand alert to a broker. Email only plus the existing FCM path —
    * deliberately no SMS, because these are low-urgency and SMS is billed.
    */
@@ -916,7 +946,17 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     }
 
     const subject = payload.subject || 'New demand you could serve';
-    const body = demandOpportunityEmailHtml({ username: payload.username, data: payload.payload });
+
+    let body: string;
+    try {
+      body = demandOpportunityEmailHtml({ username: payload.username, data: payload.payload });
+    } catch (err) {
+      // A malformed payload should be logged and dropped, not crash the handler
+      // the email channel shares with every other notification.
+      this.logger.error(`Demand opportunity template failed for broker ${payload.brokerCode}: ${(err as Error).message}`);
+      return { success: false, error: (err as Error).message };
+    }
+
     const result = await this.dispatchEmail(email, subject, body);
     await this.saveNotification({
       type: 'demand_opportunity',
@@ -1027,10 +1067,16 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (summary.invalid.length) {
-      this.redis.publish(
-        'fcm_tokens_invalid',
-        JSON.stringify({ tokens: summary.invalid, reason: 'fcm unregistered/invalid', timestamp: new Date().toISOString() }),
-      );
+      // Cleanup is best effort: a broken publisher must not turn pushes that
+      // actually went out into a reported failure.
+      try {
+        this.redis.publish(
+          'fcm_tokens_invalid',
+          JSON.stringify({ tokens: summary.invalid, reason: 'fcm unregistered/invalid', timestamp: new Date().toISOString() }),
+        );
+      } catch (err) {
+        this.logger.warn(`Could not publish stale-token cleanup: ${(err as Error).message}`);
+      }
       this.logger.warn(`Deactivating ${summary.invalid.length} stale FCM token(s)`);
     }
 

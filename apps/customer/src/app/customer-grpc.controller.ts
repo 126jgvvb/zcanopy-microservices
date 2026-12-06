@@ -295,4 +295,19 @@ export class CustomerGrpcController {
   }) {
     return this.inbox.deliverMatchAlert(dto as any);
   }
+
+  @GrpcMethod('CustomerService', 'GetCustomerDevices')
+  async getCustomerDevices(dto: { customerId?: string }) {
+    const devices = await this.inbox.listDevices(dto?.customerId || '');
+    return devices;
+  }
+
+  @GrpcMethod('CustomerService', 'GetCustomerPushTokens')
+  async getCustomerPushTokens(dto: { customerId?: string; deviceId?: string }) {
+    const tokens = await this.inbox.pushTokens({
+      customerId: dto?.customerId,
+      deviceId: dto?.deviceId,
+    });
+    return { tokens, count: tokens.length };
+  }
 }

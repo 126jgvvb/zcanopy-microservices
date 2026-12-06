@@ -12,6 +12,7 @@ import { CustomerRatingEntity } from '../entity/customer-rating.entity';
 import { DemandGapService } from './demand-gap.service';
 import { RecommendationSettingsService } from '../matching/settings.service';
 import { normalizeToken, typeSimilarity } from '../matching/scoring/type-similarity';
+import { runChannels } from './channel-runner';
 
 interface BrokerCandidate {
   brokerCode: string;
@@ -336,20 +337,28 @@ export class OpportunityAlertService implements OnModuleInit, OnModuleDestroy {
     for (const raw of claimed) {
       const row = raw as unknown as OpportunityAlertEntity;
       try {
+        // Broker lookup is its own isolated step: an outage in the broker
+        // service should still let the push leg run (it only needs the code).
         const contact = await this.resolveBroker(row.brokerCode);
         const channels = await this.deliver(row, contact);
+        const delivered = channels.push || channels.email;
         await this.alertRepo.update(
           { id: row.id },
           {
-            status: channels.push || channels.email || channels.inbox ? 'sent' : 'failed',
+            status: delivered ? 'sent' : 'failed',
             brokerEmail: contact.email,
             brokerName: contact.name || row.brokerName,
             dispatchedAt: new Date(),
-            channelResultsJson: JSON.stringify(channels),
-            lastError: channels.push || channels.email || channels.inbox ? '' : 'no reachable channel',
+            channelResultsJson: JSON.stringify(channels.outcomes),
+            lastError: delivered
+              ? ''
+              : Object.values(channels.outcomes)
+                  .map((outcome) => outcome.detail)
+                  .filter(Boolean)
+                  .join('; ') || 'no reachable channel',
           },
-        );
-        channels.push || channels.email ? (sent += 1) : (failed += 1);
+        ).catch((err: Error) => this.logger.warn(`Alert ledger update failed for ${row.id}: ${err.message}`));
+        delivered ? (sent += 1) : (failed += 1);
       } catch (err) {
         failed += 1;
         await this.alertRepo
@@ -399,10 +408,15 @@ export class OpportunityAlertService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Broker fan-out: push + email, plus the `opportunity_alerts` row that is the
+   * broker app's demand list. Each leg is independent — no broker should lose
+   * their email because their handset had no registered token, and vice versa.
+   */
   private async deliver(
     row: OpportunityAlertEntity,
     contact: { email: string; name: string; notificationsEnabled: boolean },
-  ): Promise<{ inbox: boolean; push: boolean; email: boolean }> {
+  ): Promise<{ inbox: boolean; push: boolean; email: boolean; outcomes: Record<string, { ok: boolean; detail?: string }> }> {
     const payload = safeParse(row.payloadJson);
     const demand = (payload.demand as Record<string, unknown>) || {};
     const opportunity = (payload.opportunity as Record<string, unknown>) || {};
@@ -423,38 +437,49 @@ export class OpportunityAlertService implements OnModuleInit, OnModuleDestroy {
       searches: String(demand.searches ?? '0'),
     };
 
-    // Broker inbox + push. The notification service needs the token list (it
-    // has no access to the broker database), so resolve them first.
-    let push = false;
-    if (contact.notificationsEnabled && this.redis) {
-      const tokens = await this.brokerTokens(row.brokerCode);
-      if (tokens.length) {
-        this.redis.publish(
+    const report = await runChannels(this.logger, `demand-alert ${row.id} broker=${row.brokerCode}`, {
+      push: async () => {
+        if (!contact.notificationsEnabled) return { success: false, message: 'broker disabled booking/push alerts' };
+        if (!this.redis) return { success: false, message: 'publisher unavailable' };
+        // Resolving tokens is part of this channel only — failing it must not
+        // take the email down with it.
+        const tokens = await this.brokerTokens(row.brokerCode);
+        if (!tokens.length) return { success: false, message: 'no active broker tokens' };
+        await this.redis.publish(
           'send_broker_fcm_notification',
           JSON.stringify({ brokerCode: row.brokerCode, title, body, data, tokens }),
         );
-        push = true;
-      } else {
-        this.logger.log(`No active push tokens for broker ${row.brokerCode}; alert is email + inbox only`);
-      }
-    }
+        return { success: true, message: `push queued for ${tokens.length} device(s)` };
+      },
 
-    let email = false;
-    if (contact.email && this.redis) {
-      this.redis.publish(
-        'send_broker_demand_email',
-        JSON.stringify({
-          brokerCode: row.brokerCode,
-          email: contact.email,
-          username: contact.name,
-          subject: title,
-          payload,
-        }),
-      );
-      email = true;
-    }
+      email: async () => {
+        if (!contact.email) return { success: false, message: 'broker has no email on file' };
+        if (!this.redis) return { success: false, message: 'publisher unavailable' };
+        await this.redis.publish(
+          'send_broker_demand_email',
+          JSON.stringify({
+            brokerCode: row.brokerCode,
+            email: contact.email,
+            username: contact.name,
+            subject: title,
+            payload,
+          }),
+        );
+        return { success: true, message: `email queued to ${contact.email}` };
+      },
+    });
 
-    return { inbox: true, push, email };
+    const push = Boolean(report.outcomes.push?.ok);
+    const email = Boolean(report.outcomes.email?.ok);
+
+    return {
+      // The alert row itself is the broker-app list entry and is written
+      // regardless of the outbound channels.
+      inbox: true,
+      push,
+      email,
+      outcomes: report.outcomes,
+    };
   }
 
   /** Broker-facing list: every demand signal this broker was told about. */

@@ -272,14 +272,171 @@ export class AdminController {
 
   @Get('customers')
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Get all registered customers' })
+  @ApiOperation({ summary: 'Get all registered customers with linked device counts' })
   async getAllCustomers(@Query() query: any) {
     this.logger.log(`Get all customers request: ${JSON.stringify(query)}`);
-    return this.proxyService.forwardToAdmin('GetAllCustomers', {
+    const result: any = await this.proxyService.forwardToAdmin('GetAllCustomers', {
       page: Number(query.page) || 1,
       limit: Number(query.limit) || 20,
       isActive: query.isActive !== undefined ? query.isActive === 'true' : undefined,
     });
+
+    const customers = Array.isArray(result?.customers) ? result.customers : [];
+    if (!customers.length) return result;
+
+    // Devices live in the property service (device_identities / sessions) and the
+    // customer service (push registrations), so the list is merged here rather
+    // than making the dashboard fire a request per row.
+    try {
+      const ids = customers.map((row: any) => String(row.id ?? '')).filter(Boolean);
+      const summaries: any = await this.proxyService.forwardToProperty('GetCustomerDeviceSummaries', {
+        customerIds: ids,
+        customerIdsJson: JSON.stringify(ids),
+      });
+      const byId = new Map<string, any>(
+        (summaries?.summaries ?? []).map((row: any) => [String(row.customerId), row]),
+      );
+      result.customers = customers.map((row: any) => {
+        const summary = byId.get(String(row.id)) ?? {};
+        let deviceIds: string[] = [];
+        try {
+          const parsed = JSON.parse(summary.deviceIdsJson || '[]');
+          deviceIds = Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          deviceIds = [];
+        }
+        return {
+          ...row,
+          deviceIds,
+          linkedDeviceCount: Number(summary.linkedDeviceCount ?? 0),
+          sessionCount: Number(summary.sessionCount ?? 0),
+          searchCount: Number(summary.searchCount ?? 0),
+          viewCount: Number(summary.viewCount ?? 0),
+          convertedSessions: Number(summary.convertedSessions ?? 0),
+          lastActivityAt: summary.lastSeenAt || '',
+          pushDeviceCount: Number(row.pushDeviceCount ?? 0),
+        };
+      });
+    } catch (err) {
+      // Device analytics are additive: never fail the customer list because the
+      // property service was unreachable.
+      this.logger.warn(`Customer device merge failed: ${(err as Error).message}`);
+    }
+
+    return result;
+  }
+
+  @Get('customers/:customerId/activity')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Full activity graph for a customer: devices, sessions, searches, views, funnel events' })
+  async customerActivity(@Param('customerId') customerId: string, @Query() query: any) {
+    this.logger.log(`Customer activity request for ${customerId}`);
+    const graph: any = await this.proxyService.forwardToProperty('GetCustomerActivityGraph', {
+      customerId,
+      perSection: Math.min(Number(query.perSection) || 120, 400),
+      includeEvents: query.includeEvents !== 'false',
+    });
+
+    let devices: any[] = [];
+    try {
+      const registry: any = await this.proxyService.forwardToCustomer('GetCustomerDevices', { customerId });
+      devices = registry?.devices ?? [];
+    } catch (err) {
+      this.logger.warn(`Push device lookup failed for ${customerId}: ${(err as Error).message}`);
+    }
+
+    // Attach the push registrations (property owns the ids, customer owns the
+    // tokens) so the tree can show which handset is reachable.
+    const tokensByDevice = new Map<string, any[]>();
+    for (const device of devices) {
+      const key = String(device.deviceId ?? 'unattributed');
+      tokensByDevice.set(key, [...(tokensByDevice.get(key) ?? []), device]);
+    }
+
+    const mergedDevices = (graph?.devices ?? []).map((device: any) => {
+      const rows = tokensByDevice.get(String(device.deviceId)) ?? [];
+      const platforms = [...new Set(rows.map((row) => String(row.platform ?? 'android')))];
+      const active = rows.filter((row) => row.isActive).length;
+      return {
+        ...device,
+        hasPush: active > 0,
+        activePushTokens: active,
+        pushPlatformsJson: JSON.stringify(platforms),
+      };
+    });
+
+    return {
+      ...graph,
+      devices: mergedDevices,
+      pushDevices: devices,
+      unlinkedDeviceIds: [...new Set(devices.map((row: any) => String(row.deviceId ?? '')).filter(Boolean))].filter(
+        (deviceId) => !(graph?.devices ?? []).some((device: any) => String(device.deviceId) === deviceId),
+      ),
+    };
+  }
+
+  @Post('notifications/broadcast')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Queue an announcement for an audience or named individuals' })
+  async createBroadcast(@Body() body: any, @Req() req: any) {
+    this.logger.log(`Create broadcast request audience=${body?.audience} channels=${JSON.stringify(body?.channels)}`);
+    return this.proxyService.forwardToAdmin('CreateNotificationBroadcast', {
+      title: body?.title ?? '',
+      body: body?.body ?? '',
+      type: body?.type ?? 'announcement',
+      audience: body?.audience ?? 'all',
+      channelsJson: JSON.stringify(Array.isArray(body?.channels) ? body.channels : []),
+      targetingJson: JSON.stringify(body?.targets ?? {}),
+      imageUrl: body?.imageUrl ?? '',
+      deepLink: body?.deepLink ?? '',
+      dryRun: Boolean(body?.dryRun),
+      createdById: String(req?.user?.id ?? req?.user?.sub ?? ''),
+      createdByEmail: String(req?.user?.email ?? ''),
+    });
+  }
+
+  @Get('notifications/broadcasts')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'List broadcast history with per-channel counters' })
+  async listBroadcasts(@Query() query: any) {
+    return this.proxyService.forwardToAdmin('GetNotificationBroadcasts', {
+      page: Number(query.page) || 1,
+      limit: Math.min(Number(query.limit) || 20, 100),
+      status: query.status || '',
+    });
+  }
+
+  @Get('notifications/broadcasts/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'One broadcast with its recipient ledger' })
+  async getBroadcast(@Param('id') id: string, @Query() query: any) {
+    return this.proxyService.forwardToAdmin('GetNotificationBroadcast', {
+      id,
+      page: Number(query.page) || 1,
+      limit: Math.min(Number(query.limit) || 25, 100),
+      status: query.status || '',
+    });
+  }
+
+  @Post('notifications/broadcasts/:id/cancel')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Stop a running broadcast' })
+  async cancelBroadcast(@Param('id') id: string) {
+    return this.proxyService.forwardToAdmin('CancelNotificationBroadcast', { id });
+  }
+
+  @Post('notifications/broadcasts/:id/retry')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Re-queue the recipients that failed' })
+  async retryBroadcast(@Param('id') id: string) {
+    return this.proxyService.forwardToAdmin('RetryNotificationBroadcast', { id });
+  }
+
+  @Post('notifications/broadcasts/run')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Force a dispatcher pass' })
+  async runBroadcastPipeline() {
+    return this.proxyService.forwardToAdmin('RunBroadcastPipeline', {});
   }
 
   @Get('customers/export')

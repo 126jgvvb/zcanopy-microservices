@@ -334,6 +334,11 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     return { sent, failed };
   }
 
+  /**
+   * One RPC into the customer service, which fans out to inbox + push itself.
+   * `success` there means "at least one channel landed", so a push outage never
+   * causes a duplicate inbox row on retry.
+   */
   private async deliver(alert: MatchAlertEntity): Promise<{ success: boolean; message: string; channels: Record<string, unknown> }> {
     const customerService = this.customerClient.getService<any>('CustomerService');
     const response: any = await firstValueFrom(
@@ -361,10 +366,20 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
         .pipe(timeout(8000)),
     );
 
+    let channels: Record<string, unknown> = { inbox: response?.inbox ?? false, push: response?.push ?? false };
+    if (response?.channelsJson) {
+      try {
+        const parsed = JSON.parse(response.channelsJson) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) channels = parsed as Record<string, unknown>;
+      } catch {
+        /* keep the coarse flags */
+      }
+    }
+
     return {
       success: Boolean(response?.success),
       message: response?.message || 'delivered',
-      channels: { inbox: response?.inbox ?? false, push: response?.push ?? false },
+      channels,
     };
   }
 }

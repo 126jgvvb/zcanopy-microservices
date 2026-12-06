@@ -77,6 +77,8 @@ service PropertyService {
   rpc GetBrokerDemandOpportunities (GetBrokerOpportunitiesRequest) returns (GetOpportunityAlertsResponse);
   rpc GetMatchAlerts (GetMatchAlertsRequest) returns (GetMatchAlertsResponse);
   rpc RunOpportunityPipeline (RunOpportunityPipelineRequest) returns (RunOpportunityPipelineResponse);
+  rpc GetCustomerDeviceSummaries (GetCustomerDeviceSummariesRequest) returns (GetCustomerDeviceSummariesResponse);
+  rpc GetCustomerActivityGraph (GetCustomerActivityGraphRequest) returns (GetCustomerActivityGraphResponse);
 }
 
 
@@ -1536,4 +1538,124 @@ message RunOpportunityPipelineRequest {
 message RunOpportunityPipelineResponse {
   bool success = 1;
   string summaryJson = 2;
+}
+
+message GetCustomerDeviceSummariesRequest {
+  repeated string customerIds = 1;
+  string customerIdsJson = 2;
+}
+
+message CustomerDeviceSummary {
+  string customerId = 1;
+  string deviceIdsJson = 2;
+  int32 linkedDeviceCount = 3;
+  int32 sessionCount = 4;
+  int32 searchCount = 5;
+  int32 viewCount = 6;
+  int32 convertedSessions = 7;
+  string lastSeenAt = 8;
+}
+
+message GetCustomerDeviceSummariesResponse {
+  repeated CustomerDeviceSummary summaries = 1;
+}
+
+message GetCustomerActivityGraphRequest {
+  string customerId = 1;
+  int32 perSection = 2;
+  bool includeEvents = 3;
+}
+
+message GraphDevice {
+  string deviceId = 1;
+  string firstSeenAt = 2;
+  string lastSeenAt = 3;
+  string linkedAt = 4;
+  string templateKey = 5;
+  int32 sessionCount = 6;
+  int32 searchCount = 7;
+  int32 viewCount = 8;
+  int32 eventCount = 9;
+  int32 convertedSessions = 10;
+  string stagesJson = 11;
+  bool hasPush = 12;
+  string pushPlatformsJson = 13;
+  int32 activePushTokens = 14;
+}
+
+message GraphSession {
+  string id = 1;
+  string deviceId = 2;
+  string customerId = 3;
+  string templateKey = 4;
+  string city = 5;
+  string area = 6;
+  string stageReached = 7;
+  int32 searchCount = 8;
+  int32 clickCount = 9;
+  int32 viewCount = 10;
+  int32 contactCount = 11;
+  bool converted = 12;
+  string bookingPropertyId = 13;
+  string intentJson = 14;
+  string startedAt = 15;
+  string lastSeenAt = 16;
+  string endedAt = 17;
+}
+
+message GraphSearch {
+  string id = 1;
+  string deviceId = 2;
+  string sessionId = 3;
+  string query = 4;
+  string location = 5;
+  string propertyType = 6;
+  string listingKind = 7;
+  string subCounty = 8;
+  string district = 9;
+  int32 minPrice = 10;
+  int32 maxPrice = 11;
+  int32 resultCount = 12;
+  double bestScore = 13;
+  double weakRatio = 14;
+  string gapSeverity = 15;
+  string createdAt = 16;
+}
+
+message GraphView {
+  string id = 1;
+  string deviceId = 2;
+  string propertyId = 3;
+  string title = 4;
+  string propertyType = 5;
+  string listingKind = 6;
+  string location = 7;
+  string subCounty = 8;
+  string district = 9;
+  int32 price = 10;
+  string source = 11;
+  string createdAt = 12;
+}
+
+message GraphEvent {
+  string id = 1;
+  string sessionId = 2;
+  string deviceId = 3;
+  string stage = 4;
+  string propertyId = 5;
+  int32 searchId = 6;
+  double score = 7;
+  int32 rank = 8;
+  string metadataJson = 9;
+  string createdAt = 10;
+}
+
+message GetCustomerActivityGraphResponse {
+  string customerId = 1;
+  string totalsJson = 2;
+  repeated GraphDevice devices = 3;
+  repeated GraphSession sessions = 4;
+  repeated GraphSearch searches = 5;
+  repeated GraphView views = 6;
+  repeated GraphEvent events = 7;
 }

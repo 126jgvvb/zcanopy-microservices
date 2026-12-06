@@ -263,4 +263,123 @@ export class ActivityController {
       stages: Object.entries(counts).map(([stage, sessions]) => ({ stage, sessions })),
     };
   }
+
+  /** Device rollups for the admin customer list (batched, one query set). */
+  @GrpcMethod('PropertyService', 'GetCustomerDeviceSummaries')
+  async getDeviceSummaries(req: { customerIdsJson?: string; customerIds?: string[] }) {
+    let ids: string[] = Array.isArray(req.customerIds) ? req.customerIds.map(String) : [];
+    if (!ids.length && req.customerIdsJson) {
+      try {
+        const parsed = JSON.parse(req.customerIdsJson) as unknown;
+        ids = Array.isArray(parsed) ? parsed.map(String) : [];
+      } catch {
+        ids = [];
+      }
+    }
+
+    const summaries = await this.activity.getDeviceSummaries(ids);
+    return {
+      summaries: summaries.map((item) => ({
+        customerId: item.customerId,
+        deviceIdsJson: JSON.stringify(item.deviceIds),
+        linkedDeviceCount: item.linkedDeviceCount,
+        sessionCount: item.sessionCount,
+        searchCount: item.searchCount,
+        viewCount: item.viewCount,
+        convertedSessions: item.convertedSessions,
+        lastSeenAt: item.lastSeenAt ? new Date(item.lastSeenAt).toISOString() : '',
+      })),
+    };
+  }
+
+  /** Full activity + device tree for one customer. */
+  @GrpcMethod('PropertyService', 'GetCustomerActivityGraph')
+  async getActivityGraph(req: { customerId?: string; perSection?: number; includeEvents?: boolean }) {
+    const graph = await this.activity.getActivityGraph(req.customerId || '', {
+      perSection: req.perSection,
+      includeEvents: req.includeEvents !== false,
+    });
+
+    return {
+      customerId: req.customerId || '',
+      totalsJson: JSON.stringify(graph.totals),
+      devices: graph.devices.map((device) => ({
+        deviceId: device.deviceId,
+        firstSeenAt: device.firstSeenAt ? new Date(device.firstSeenAt).toISOString() : '',
+        lastSeenAt: device.lastSeenAt ? new Date(device.lastSeenAt).toISOString() : '',
+        linkedAt: device.linkedAt ? new Date(device.linkedAt).toISOString() : '',
+        templateKey: device.templateKey,
+        sessionCount: device.sessionCount,
+        searchCount: device.searchCount,
+        viewCount: device.viewCount,
+        eventCount: device.eventCount,
+        convertedSessions: device.convertedSessions,
+        stagesJson: JSON.stringify(device.stages),
+        hasPush: device.hasPush,
+      })),
+      sessions: graph.sessions.map((session) => ({
+        id: session.id,
+        deviceId: session.deviceId || '',
+        customerId: session.customerId || '',
+        templateKey: session.templateKey,
+        city: session.city,
+        area: session.area,
+        stageReached: session.stageReached,
+        searchCount: session.searchCount,
+        clickCount: session.clickCount,
+        viewCount: session.viewCount,
+        contactCount: session.contactCount,
+        converted: session.converted,
+        bookingPropertyId: session.bookingPropertyId || '',
+        intentJson: session.intentJson,
+        startedAt: new Date(session.startedAt).toISOString(),
+        lastSeenAt: new Date(session.lastSeenAt).toISOString(),
+        endedAt: session.endedAt ? new Date(session.endedAt).toISOString() : '',
+      })),
+      searches: graph.searches.map((search) => ({
+        id: String(search.id),
+        deviceId: search.deviceId || '',
+        sessionId: search.sessionId || '',
+        query: search.query,
+        location: search.location,
+        propertyType: search.propertyType,
+        listingKind: search.listingKind || 'rent',
+        subCounty: search.subCounty || '',
+        district: search.district || '',
+        minPrice: search.minPrice || 0,
+        maxPrice: search.maxPrice || 0,
+        resultCount: search.resultCount || 0,
+        bestScore: search.bestScore || 0,
+        weakRatio: search.weakRatio || 0,
+        gapSeverity: search.gapSeverity || '',
+        createdAt: new Date(search.createdAt).toISOString(),
+      })),
+      views: graph.views.map((view) => ({
+        id: view.id,
+        deviceId: view.deviceId || '',
+        propertyId: view.propertyId,
+        title: view.title,
+        propertyType: view.propertyType,
+        listingKind: view.listingKind || 'rent',
+        location: view.location,
+        subCounty: view.subCounty || '',
+        district: view.district || '',
+        price: view.price ?? 0,
+        source: view.source || '',
+        createdAt: new Date(view.createdAt).toISOString(),
+      })),
+      events: graph.events.map((event) => ({
+        id: event.id,
+        sessionId: event.sessionId || '',
+        deviceId: event.deviceId || '',
+        stage: event.stage,
+        propertyId: event.propertyId || '',
+        searchId: event.searchId ?? 0,
+        score: event.score ?? 0,
+        rank: event.rank ?? 0,
+        metadataJson: event.metadataJson,
+        createdAt: new Date(event.createdAt).toISOString(),
+      })),
+    };
+  }
 }

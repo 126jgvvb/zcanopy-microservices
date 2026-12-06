@@ -377,5 +377,15 @@ export class OtpNotificationController {
       this.logger.error(`Failed to handle customer booking confirmation: ${(error as Error).message}`);
     }
   }
-}
 
+  @EventPattern('save_broker_notification')
+  async handleSaveBrokerNotification(@Payload() payload: any) {
+    this.logger.log(`Received save_broker_notification for ${payload?.brokerCode}`);
+    try {
+      return await this.notificationService.saveBrokerNotification(payload);
+    } catch (error) {
+      this.logger.error(`Failed to store broker inbox row: ${(error as Error).message}`);
+      return { success: false, message: (error as Error).message };
+    }
+  }
+}

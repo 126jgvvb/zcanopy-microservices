@@ -6,6 +6,7 @@ import Redis from 'ioredis';
 import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { CustomerNotificationEntity } from './entity/customer-notification.entity';
 import { CustomerDeviceTokenEntity, PushPlatform } from './entity/customer-device-token.entity';
+import { runChannels } from './channel-runner';
 
 export interface InboxIdentity {
   customerId?: string | null;
@@ -312,6 +313,80 @@ export class NotificationInboxService implements OnModuleInit, OnModuleDestroy {
     return Number(result.affected ?? 0);
   }
 
+  /**
+   * Devices (and push registrations) for one customer, for the admin activity
+   * tree. Full tokens are never returned — a prefix is enough to recognise a
+   * handset and the value of a leaked token is the ability to push to it.
+   */
+  async listDevices(customerId: string): Promise<{
+    devices: Array<{
+      deviceId: string;
+      platform: string;
+      tokenPrefix: string;
+      isActive: boolean;
+      activeTokens: number;
+      lastUsedAt: string;
+      createdAt: string;
+    }>;
+    totalTokens: number;
+    activeTokens: number;
+  }> {
+    const id = String(customerId ?? '').trim();
+    if (!id) return { devices: [], totalTokens: 0, activeTokens: 0 };
+
+    const rows = await this.tokenRepo
+      .find({
+        where: { customerId: id },
+        order: { updatedAt: 'DESC' },
+        take: 100,
+      })
+      .catch(() => [] as CustomerDeviceTokenEntity[]);
+
+    const devices = rows.map((row) => ({
+      deviceId: row.deviceId || 'unattributed',
+      platform: row.platform || 'android',
+      tokenPrefix: `${String(row.token).slice(0, 12)}…`,
+      isActive: Boolean(row.isActive),
+      activeTokens: row.isActive ? 1 : 0,
+      lastUsedAt: row.lastUsedAt ? new Date(row.lastUsedAt).toISOString() : '',
+      createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : '',
+    }));
+
+    return {
+      devices,
+      totalTokens: rows.length,
+      activeTokens: rows.filter((row) => row.isActive).length,
+    };
+  }
+
+  /**
+   * Raw active tokens for one identity. Internal gRPC only (never exposed over
+   * the HTTP gateway): the broadcast dispatcher needs the values to push, while
+   * the admin UI gets prefixes from listDevices() instead.
+   */
+  async pushTokens(identity: InboxIdentity): Promise<string[]> {
+    const rows = await this.targets(identity);
+    return [...new Set(rows.map((row) => String(row.token || '').trim()).filter(Boolean))];
+  }
+
+  /** Active push tokens grouped by customer, for the admin customer list. */
+  async pushCountsByCustomer(customerIds: readonly string[]): Promise<Map<string, number>> {
+    const ids = [...new Set(customerIds.map((id) => String(id ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return new Map();
+
+    const rows = await this.tokenRepo
+      .createQueryBuilder('token')
+      .select('token.customerId', 'customerId')
+      .addSelect('COUNT(*)', 'count')
+      .where('token.customerId IN (:...ids)', { ids })
+      .andWhere('token.isActive = :active', { active: true })
+      .groupBy('token.customerId')
+      .getRawMany<{ customerId: string; count: string }>()
+      .catch(() => [] as Array<{ customerId: string; count: string }>);
+
+    return new Map(rows.map((row) => [String(row.customerId), Number(row.count ?? 0)]));
+  }
+
   async targets(identity: InboxIdentity): Promise<CustomerDeviceTokenEntity[]> {
     const customerId = String(identity.customerId ?? '').trim();
     const deviceId = String(identity.deviceId ?? '').trim();
@@ -334,32 +409,45 @@ export class NotificationInboxService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Single entry point for a match alert: persists the inbox row, then pushes.
-   * Push failures never roll back the inbox row — the notification is still
-   * waiting when the app next opens.
+   * Single entry point for a match alert: inbox row + device push.
+   *
+   * The two channels are independent. A dead inbox table must not stop the push
+   * (the customer still sees the alert on their device), and a push outage — no
+   * tokens, Redis down, Firebase misconfigured — must not stop the row being
+   * written, because it is what the notification centre shows when they next
+   * open the app. Each failure is logged and reported per channel.
    */
-  async deliverMatchAlert(dto: DeliverMatchAlertDto): Promise<{ success: boolean; inbox: boolean; push: boolean; message: string }> {
-    const inbox = await this.create({
-      customerId: dto.customerId || null,
-      deviceId: dto.deviceId || null,
-      title: dto.title,
-      body: dto.body,
-      type: dto.type || 'property_match',
-      dataJson: dto.dataJson,
-    });
+  async deliverMatchAlert(
+    dto: DeliverMatchAlertDto,
+  ): Promise<{ success: boolean; inbox: boolean; push: boolean; message: string; channelsJson: string }> {
+    const subject = `match-alert ${dto.requestId || dto.customerId || dto.deviceId || 'unknown'}`;
+    let inboxId = '';
+    let tokenCount = 0;
 
-    if (!inbox.success) {
-      return { success: false, inbox: false, push: false, message: inbox.message };
-    }
+    const report = await runChannels(this.logger, subject, {
+      inbox: async () => {
+        const created = await this.create({
+          customerId: dto.customerId || null,
+          deviceId: dto.deviceId || null,
+          title: dto.title,
+          body: dto.body,
+          type: dto.type || 'property_match',
+          dataJson: dto.dataJson,
+        });
+        if (!created.success) return { success: false, message: created.message };
+        inboxId = created.id || '';
+        return { success: true, message: `inbox row ${inboxId}` };
+      },
 
-    let push = false;
-    try {
-      const rows = await this.targets({ customerId: dto.customerId, deviceId: dto.deviceId });
-      const tokens = [...new Set(rows.map((row) => row.token))];
-      if (tokens.length) {
+      push: async () => {
+        const rows = await this.targets({ customerId: dto.customerId, deviceId: dto.deviceId });
+        const tokens = [...new Set(rows.map((row) => row.token))];
+        tokenCount = tokens.length;
+        if (!tokens.length) return { success: false, message: 'no active push tokens for this identity' };
+
         const data = this.parseData(dto.dataJson);
-        this.notificationClient.emit('send_fcm_notification', {
-          requestId: dto.requestId || inbox.id,
+        await this.notificationClient.emit('send_fcm_notification', {
+          requestId: dto.requestId || inboxId,
           tokens,
           title: dto.title,
           body: dto.body,
@@ -372,13 +460,27 @@ export class NotificationInboxService implements OnModuleInit, OnModuleDestroy {
             alertId: String(dto.requestId ?? ''),
           },
         });
-        push = true;
-        await this.tokenRepo.update({ token: In(tokens) }, { lastUsedAt: new Date() });
-      }
-    } catch (err) {
-      this.logger.warn(`Push dispatch failed for inbox ${inbox.id}: ${(err as Error).message}`);
-    }
 
-    return { success: true, inbox: true, push, message: 'Match alert delivered' };
+        // Housekeeping only: a failure here must not mark a sent push as failed.
+        await this.tokenRepo
+          .update({ token: In(tokens) }, { lastUsedAt: new Date() })
+          .catch((err: Error) => this.logger.debug(`lastUsedAt stamp skipped: ${err.message}`));
+
+        return { success: true, message: `push queued for ${tokens.length} device(s)` };
+      },
+    });
+
+    const inboxOk = Boolean(report.outcomes.inbox?.ok);
+    const pushOk = Boolean(report.outcomes.push?.ok);
+
+    return {
+      success: report.anyOk,
+      inbox: inboxOk,
+      push: pushOk,
+      message: report.anyOk
+        ? `delivered via ${[inboxOk && 'inbox', pushOk && `push(${tokenCount})`].filter(Boolean).join(' + ')}`
+        : `every channel failed: ${report.outcomes.inbox?.detail || report.outcomes.push?.detail || 'unknown'}`,
+      channelsJson: JSON.stringify(report.outcomes),
+    };
   }
 }
