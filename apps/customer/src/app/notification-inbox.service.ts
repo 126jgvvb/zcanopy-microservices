@@ -243,7 +243,10 @@ export class NotificationInboxService implements OnModuleInit, OnModuleDestroy {
     const saved = await this.inboxRepo.save(
       this.inboxRepo.create({
         customerId,
-        deviceId: customerId ? null : deviceId,
+        // Keep the device too: it makes a row traceable back to the handset it
+        // was pushed to. Visibility is still driven by customerId, so an
+        // anonymous device row remains unreadable once claimed by an account.
+        deviceId,
         title: dto.title,
         body: dto.body,
         type: dto.type || 'general',

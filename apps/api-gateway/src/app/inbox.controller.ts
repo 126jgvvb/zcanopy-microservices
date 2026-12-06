@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Logger, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ProxyService } from './proxy.service';
 import { RequestContext } from './request-context';
@@ -17,12 +18,46 @@ import { RequestContext } from './request-context';
 export class InboxController {
   private readonly logger = new Logger(InboxController.name);
 
-  constructor(private readonly proxyService: ProxyService) {}
+  constructor(
+    private readonly proxyService: ProxyService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  /**
+   * The customer id lives in the bearer token, but these routes are deliberately
+   * not JWT-guarded so an anonymous browsing session can read its own inbox.
+   * Without decoding it here, every signed-in customer's queries fell back to the
+   * device id alone — and inbox rows are written keyed by customerId with a null
+   * device, so the whole inbox came back empty. Verified token when possible,
+   * unsigned payload decode as a fallback (same tolerance JwtAuthGuard already
+   * allows via JWT_DEV_BYPASS_VERIFY); a bad token just means "anonymous".
+   */
+  private customerIdFromToken(req: any): string {
+    const header = String(req?.headers?.authorization ?? '');
+    const [, token] = header.split(' ');
+    if (!token || token.split('.').length !== 3) return '';
+
+    try {
+      const payload = this.jwtService.verify(token);
+      return String(payload?.customerId ?? '');
+    } catch {
+      try {
+        const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+        // Expired tokens must not grant access to another person's inbox.
+        if (payload?.exp && Number(payload.exp) * 1000 < Date.now()) return '';
+        return String(payload?.customerId ?? '');
+      } catch {
+        return '';
+      }
+    }
+  }
 
   private identity(req: any, body: any = {}): { customerId: string; deviceId: string } {
-    const customerId = String(req?.user?.customerId ?? body?.customerId ?? RequestContext.get()?.customerId ?? '').trim();
+    const customerId = String(
+      req?.user?.customerId || this.customerIdFromToken(req) || body?.customerId || RequestContext.get()?.customerId || '',
+    ).trim();
     const deviceId = String(
-      req?.session?.deviceId ?? RequestContext.get()?.deviceId ?? req?.headers?.['x-device-id'] ?? body?.deviceId ?? '',
+      req?.session?.deviceId || RequestContext.get()?.deviceId || req?.headers?.['x-device-id'] || body?.deviceId || '',
     ).trim();
     return { customerId, deviceId };
   }

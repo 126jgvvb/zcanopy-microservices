@@ -130,6 +130,20 @@ export class MatchingService {
     private readonly propertyRepo: Repository<PropertyEntity>,
   ) {}
 
+  /**
+   * The admin-configured floor, unless a caller passed one explicitly.
+   *
+   * Every ranking entry point resolves through here so the dashboard's
+   * "Minimum accepted score" is the single source of truth. Hardcoded fallbacks
+   * elsewhere meant a caller could quietly outrank the setting — the mobile app
+   * sending minScore 40 on every request is exactly that case.
+   */
+  private async resolveMinScore(explicit?: number | null): Promise<number> {
+    if (Number.isFinite(Number(explicit))) return Number(explicit);
+    const settings = await this.settings.getSettings();
+    return settings.minScore ?? DEFAULT_MIN_SCORE;
+  }
+
   async recommendForUser(pref: Preference, opts: RecommendForUserOptions = {}): Promise<MatchPage> {
     const settings = await this.settings.getSettings();
     const enriched = await this.enrichPreference(pref, opts, settings.historyLimit, settings.weights);
@@ -271,7 +285,7 @@ export class MatchingService {
     opts: RecommendationOptions & { typicalFor?: (listing: Listing) => Promise<number | null> } = {},
   ): Promise<{ items: MatchEntityResult[]; candidates: number; passedHardFilters: number; returned: number; minScore: number }> {
     const listings = entities.map(toListing);
-    const minScore = Number.isFinite(opts.minScore) ? (opts.minScore as number) : DEFAULT_MIN_SCORE;
+    const minScore = await this.resolveMinScore(opts.minScore);
     const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
     const offset = Math.max(0, opts.offset ?? 0);
     const now = opts.now ?? new Date();
@@ -330,7 +344,13 @@ export class MatchingService {
     return out.sort((a, b) => b.score - a.score);
   }
 
-  async similarListing(basePropertyId: string, deviceId?: string | null, customerId?: string | null, limit = 6, minScore = DEFAULT_MIN_SCORE): Promise<MatchPage> {
+  async similarListing(
+    basePropertyId: string,
+    deviceId?: string | null,
+    customerId?: string | null,
+    limit = 6,
+    minScore?: number,
+  ): Promise<MatchPage> {
     const baseEntity = await this.propertyRepo.findOne({ where: { id: basePropertyId } });
     if (!baseEntity || !baseEntity.isAvailable || baseEntity.showOnLandingPage === false) {
       throw new NotFoundException('Listing not found');
@@ -339,7 +359,8 @@ export class MatchingService {
     const pref = this.preferenceFromListing(base, deviceId, customerId);
     return this.recommendForUser(pref, {
       limit,
-      minScore,
+      // undefined here means "use whatever the admin configured"
+      minScore: await this.resolveMinScore(minScore),
       deviceId: deviceId ?? null,
       customerId: customerId ?? null,
       personalize: false,
@@ -464,7 +485,7 @@ export class MatchingService {
 
   async rankWithStats(listings: readonly Listing[], pref: Preference, opts: RecommendationOptions): Promise<MatchPage> {
     const now = opts.now ?? new Date();
-    const minScore = opts.minScore ?? DEFAULT_MIN_SCORE;
+    const minScore = await this.resolveMinScore(opts.minScore);
     const passed = listings.filter((listing) => passesHardFilters(listing, pref));
     const scored: ScoredListing[] = [];
 

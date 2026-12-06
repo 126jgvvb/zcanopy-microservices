@@ -2822,7 +2822,10 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
             personalize: true,
             limit,
             offset: 0,
-            minScore: dto.minScore,
+            // proto3 cannot distinguish unset from 0, and the transport defaults to 0;
+            // only a positive value is a genuine client override, otherwise the
+            // admin-configured minimum applies.
+            minScore: Number(dto.minScore) > 0 ? Number(dto.minScore) : undefined,
           });
           const properties = await this.enrichPropertyRows(result.results.map((r) => r.entity), { distanceFrom: geo });
           if (properties.length > 0 || result.results.length > 0) {

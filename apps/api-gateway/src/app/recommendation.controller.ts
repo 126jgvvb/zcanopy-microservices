@@ -111,7 +111,9 @@ export class RecommendationController {
       customerId: query.customerId,
       deviceId: query.deviceId,
       limit: Number(query.limit) || 6,
-      minScore: Number(query.minScore) || 0,
+      // An absent query parameter must stay absent: coercing it to 0 used to mean
+      // "no relevance floor at all" and silently overrode the admin setting.
+      minScore: num(query.minScore),
     });
   }
 }
