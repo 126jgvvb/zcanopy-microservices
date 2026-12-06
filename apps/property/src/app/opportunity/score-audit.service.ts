@@ -79,9 +79,16 @@ export class ScoreAuditService {
     private readonly settings: RecommendationSettingsService,
   ) {}
 
-  async auditPending(): Promise<{ audited: number; failed: number }> {
+  async auditPending(): Promise<{ audited: number; failed: number; waiting: number; searchesInWindow: number }> {
     const { alerts } = await this.settings.getSettings();
     const since = new Date(Date.now() - alerts.gapWindowDays * 86_400_000);
+
+    // Distinguishes "the queue is empty" (no searches recorded at all) from
+    // "everything is already audited" — both show up as audited: 0 otherwise.
+    const [waiting, searchesInWindow] = await Promise.all([
+      this.searchRepo.count({ where: { auditedAt: IsNull(), createdAt: MoreThan(since) } }),
+      this.searchRepo.count({ where: { createdAt: MoreThan(since) } }),
+    ]);
 
     const rows = await this.searchRepo.find({
       where: { auditedAt: IsNull(), createdAt: MoreThan(since) },
@@ -116,9 +123,9 @@ export class ScoreAuditService {
     }
 
     if (audited || failed) {
-      this.logger.log(`Score audit: audited=${audited} failed=${failed} queueDepth~=${rows.length}`);
+      this.logger.log(`Score audit: audited=${audited} failed=${failed} waiting=${waiting}`);
     }
-    return { audited, failed };
+    return { audited, failed, waiting, searchesInWindow };
   }
 
   async audit(search: CustomerSearchEntity, weakScoreThreshold: number): Promise<SearchAuditResult> {

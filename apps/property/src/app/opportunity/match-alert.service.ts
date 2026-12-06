@@ -209,9 +209,16 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Queue alerts for visitors who stopped before booking. */
-  async enqueueForDroppedSessions(): Promise<{ enqueued: number; scanned: number }> {
+  async enqueueForDroppedSessions(): Promise<{
+    enqueued: number;
+    scanned: number;
+    skipped: Record<string, number>;
+    errors: string[];
+  }> {
     const { alerts } = await this.settings.getSettings();
-    if (!alerts.customerMatchesEnabled) return { enqueued: 0, scanned: 0 };
+    if (!alerts.customerMatchesEnabled) {
+      return { enqueued: 0, scanned: 0, skipped: { 'disabled-by-setting': 0 }, errors: [] };
+    }
 
     const sessions = await this.sessions.listAbandonedDemand({
       minIdleMinutes: alerts.dropOffAfterMinutes,
@@ -220,27 +227,42 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     });
 
     let enqueued = 0;
+    const skipped: Record<string, number> = {};
+    const errors: string[] = [];
+
     for (const session of sessions) {
       try {
-        enqueued += await this.enqueueForSession(session);
+        const outcome = await this.enqueueForSession(session);
+        enqueued += outcome.queued;
+        if (!outcome.queued) skipped[outcome.reason] = (skipped[outcome.reason] ?? 0) + 1;
       } catch (err) {
-        this.logger.warn(`Drop-off alert failed session=${session.id}: ${(err as Error).message}`);
+        const message = (err as Error).message;
+        skipped['error'] = (skipped['error'] ?? 0) + 1;
+        if (errors.length < 3) errors.push(message);
+        this.logger.warn(`Drop-off alert failed session=${session.id}: ${message}`);
       }
     }
 
-    if (enqueued) this.logger.log(`Match alerts queued for ${enqueued} dropped sessions (scanned ${sessions.length})`);
-    return { enqueued, scanned: sessions.length };
+    if (enqueued || Object.keys(skipped).length) {
+      this.logger.log(
+        `Match alert scan: sessions=${sessions.length} queued=${enqueued} skipped=${JSON.stringify(skipped)}`,
+      );
+    }
+    return { enqueued, scanned: sessions.length, skipped, errors };
   }
 
-  private async enqueueForSession(session: UserSessionEntity): Promise<number> {
+  private async enqueueForSession(
+    session: UserSessionEntity,
+  ): Promise<{ queued: number; reason: string }> {
     const { alerts } = await this.settings.getSettings();
     const customerId = session.customerId || null;
     const deviceId = session.deviceId || null;
 
-    if (!customerId && !alerts.includeAnonymousDevices) return 0;
+    if (!customerId && !alerts.includeAnonymousDevices) return { queued: 0, reason: 'anonymous-excluded' };
 
     const key = identityKey(customerId, deviceId);
-    if (await this.throttled(key, alerts.alertCooldownMinutes, alerts.maxAlertsPerCustomerPerDay)) return 0;
+    const throttle = await this.throttleReason(key, alerts.alertCooldownMinutes, alerts.maxAlertsPerCustomerPerDay);
+    if (throttle) return { queued: 0, reason: throttle };
 
     const intent = this.sessions.readIntent(session);
     const excludeIds = await this.sessions.getTouchedPropertyIds({
@@ -261,7 +283,14 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     });
 
     const fresh = result.results.filter((item) => !excludeIds.includes(item.entity.id)).slice(0, alerts.matchLimitPerAlert);
-    if (!fresh.length) return 0;
+    if (!fresh.length) {
+      // Distinguishes "nothing clears the score floor" from "everything was
+      // already shown to this visitor" — the two reasons people conclude the
+      // pipeline is broken when it is behaving correctly.
+      return result.results.length === 0
+        ? { queued: 0, reason: `no-match-above-${alerts.matchMinScore}` }
+        : { queued: 0, reason: 'all-already-seen-or-alerted' };
+    }
 
     const rows = fresh.map((item) =>
       this.alertRepo.create({
@@ -284,7 +313,7 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     );
 
     await this.alertRepo.save(rows);
-    return rows.length;
+    return { queued: rows.length, reason: 'queued' };
   }
 
   /**
@@ -323,7 +352,7 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     const customerId = session.customerId || null;
     const deviceId = session.deviceId || null;
     const key = identityKey(customerId, deviceId);
-    if (await this.throttled(key, alerts.alertCooldownMinutes, alerts.maxAlertsPerCustomerPerDay)) return 0;
+    if (await this.throttleReason(key, alerts.alertCooldownMinutes, alerts.maxAlertsPerCustomerPerDay)) return 0;
 
     const touched = await this.sessions.getTouchedPropertyIds({ deviceId, customerId, withinDays: alerts.dedupeDays });
     if (touched.includes(propertyId)) return 0;
@@ -363,14 +392,43 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Cooldown + daily cap, both derived from the alert ledger itself. */
-  private async throttled(key: string, cooldownMinutes: number, dailyCap: number): Promise<boolean> {
+  /** Returns the reason an identity is being held back, or null to proceed. */
+  private async throttleReason(
+    key: string,
+    cooldownMinutes: number,
+    dailyCap: number,
+  ): Promise<string | null> {
     const since = new Date(Date.now() - cooldownMinutes * 60_000);
     const recent = await this.alertRepo.count({ where: { identityKey: key, createdAt: MoreThan(since), status: 'sent' } });
-    if (recent > 0) return true;
+    if (recent > 0) return `cooldown-${cooldownMinutes}min`;
 
     const dayStart = new Date(Date.now() - 86_400_000);
     const today = await this.alertRepo.count({ where: { identityKey: key, createdAt: MoreThan(dayStart) } });
-    return today >= dailyCap;
+    if (today >= dailyCap) return `daily-cap-${dailyCap}`;
+    return null;
+  }
+
+  /** Distinct failure reasons from the ledger, for the pipeline summary. */
+  async failureSample(limit = 5): Promise<Array<{ status: string; error: string; count: number }>> {
+    const table = this.alertRepo.metadata.tableName;
+    try {
+      const rows = await this.alertRepo.query(
+        `SELECT status, lastError, COUNT(*)::int AS count
+           FROM "${table}"
+          WHERE status IN ('failed', 'skipped') AND "createdAt" > NOW() - INTERVAL '7 days'
+          GROUP BY status, lastError
+          ORDER BY count DESC
+          LIMIT $1`,
+        [limit],
+      );
+      return rows.map((row: { status: string; lastError: string; count: string }) => ({
+        status: row.status,
+        error: row.lastError || '(no reason recorded)',
+        count: Number(row.count ?? 0),
+      }));
+    } catch {
+      return [];
+    }
   }
 
   private async recentlyAlertedPropertyIds(key: string, withinDays: number): Promise<string[]> {

@@ -613,6 +613,28 @@ export class OpportunityAlertService implements OnModuleInit, OnModuleDestroy {
     return { gaps: gaps.length, alerts: alertCount, sent, failed, items };
   }
 
+  async failureSample(limit = 5): Promise<Array<{ status: string; error: string; count: number }>> {
+    const table = this.alertRepo.metadata.tableName;
+    try {
+      const rows = await this.alertRepo.query(
+        `SELECT status, lastError, COUNT(*)::int AS count
+           FROM "${table}"
+          WHERE status IN ('failed', 'skipped') AND "createdAt" > NOW() - INTERVAL '7 days'
+          GROUP BY status, lastError
+          ORDER BY count DESC
+          LIMIT $1`,
+        [limit],
+      );
+      return rows.map((row: { status: string; lastError: string; count: string }) => ({
+        status: row.status,
+        error: row.lastError || '(no reason recorded)',
+        count: Number(row.count ?? 0),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   /** Broker-facing list: every demand signal this broker was told about. */
   async listForBroker(brokerCode: string, limit = 20): Promise<OpportunityAlertEntity[]> {
     if (!brokerCode) return [];

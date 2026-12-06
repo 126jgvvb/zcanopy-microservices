@@ -148,6 +148,17 @@ export class OpportunityJob implements OnModuleInit, OnModuleDestroy {
       }
 
       summary.retried = await this.within(deadline, () => this.requeueRetries(), 0);
+
+      // Counts alone told you "failed: 2" without saying why. These carry the
+      // distinct reasons recorded in the ledgers, plus the nearest demand groups
+      // against the qualification bar, so one run explains itself.
+      if (alerts.customerMatchesEnabled) {
+        summary.matchFailures = await this.matchAlerts.failureSample(3).catch(() => []);
+      }
+      if (alerts.demandAlertsEnabled) {
+        summary.alertFailures = await this.opportunityAlerts.failureSample(3).catch(() => []);
+      }
+
       summary.elapsedMs = Date.now() - started;
       if (Object.keys(summary).length > 2) this.logger.log(`Tick ${JSON.stringify(summary)}`);
       return summary;

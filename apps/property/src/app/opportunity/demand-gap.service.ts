@@ -63,7 +63,12 @@ export class DemandGapService {
     private readonly settings: RecommendationSettingsService,
   ) {}
 
-  async refresh(): Promise<{ gaps: number; qualifying: number }> {
+  async refresh(): Promise<{
+    gaps: number;
+    qualifying: number;
+    auditedSearches: number;
+    nearest: Array<{ areaKey: string; deviceCount: number; searchCount: number; severity: string }>;
+  }> {
     const { alerts } = await this.settings.getSettings();
     const since = new Date(Date.now() - alerts.gapWindowDays * 86_400_000);
 
@@ -78,7 +83,18 @@ export class DemandGapService {
 
     let qualifying = 0;
     let failed = 0;
+    const nearMisses: Array<{ areaKey: string; deviceCount: number; searchCount: number; severity: string }> = [];
+
     for (const group of groups.values()) {
+      // Remember the closest-to-qualifying groups so a "0 qualifying" result can
+      // be read as "N seekers, bar is M" instead of a mystery.
+      nearMisses.push({
+        areaKey: group.areaKey,
+        deviceCount: group.identities.size || group.searchIds.length,
+        searchCount: group.searchIds.length,
+        severity: group.hardCount >= Math.ceil(group.searchIds.length / 2) ? 'hard' : 'soft',
+      });
+
       try {
         const gap = await this.upsert(group, alerts);
         if (gap) qualifying += 1;
@@ -94,10 +110,16 @@ export class DemandGapService {
 
     if (failed) this.logger.warn(`Demand gap refresh: ${failed} of ${groups.size} groups failed`);
 
-    if (groups.size) {
-      this.logger.log(`Demand gaps refreshed: groups=${groups.size} qualifying=${qualifying} failed=${failed} from ${audited.length} searches`);
+    const nearest = nearMisses
+      .sort((a, b) => b.deviceCount - a.deviceCount || b.searchCount - a.searchCount)
+      .slice(0, 3);
+
+    if (groups.size || audited.length) {
+      this.logger.log(
+        `Demand gaps refreshed: groups=${groups.size} qualifying=${qualifying} failed=${failed} auditedSearches=${audited.length} need>=${alerts.minSearchesPerGap} seekers (or 2x searches) per group`,
+      );
     }
-    return { gaps: groups.size, qualifying };
+    return { gaps: groups.size, qualifying, auditedSearches: audited.length, nearest };
   }
 
   private aggregate(searches: readonly CustomerSearchEntity[], weakThreshold: number, weakRatio: number): Map<string, Aggregate> {
