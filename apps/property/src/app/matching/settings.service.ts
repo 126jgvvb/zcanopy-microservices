@@ -169,8 +169,11 @@ export class RecommendationSettingsService {
     const next: AlgorithmSettings = {
       weights: input.weights ? cleanWeights(input.weights) : current.weights,
       minScore: input.minScore != null ? Math.min(100, Math.max(0, Number(input.minScore))) : current.minScore,
+      // proto3 collapses an unset int32 to 0; historyLimit 0 is invalid, so it
+      // means "absent" here and must keep the stored value instead of silently
+      // rewriting the history window to its minimum.
       historyLimit:
-        input.historyLimit != null
+        input.historyLimit != null && Number(input.historyLimit) >= 1
           ? Math.min(50, Math.max(1, Number(input.historyLimit)))
           : current.historyLimit,
       enabled: input.enabled == null ? current.enabled : Boolean(input.enabled),

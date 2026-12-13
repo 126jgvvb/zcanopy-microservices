@@ -1,4 +1,5 @@
 import { MatchingService } from '../matching.service';
+import { aggregateParts } from '../scoring/score-listing';
 import { DEFAULT_MIN_SCORE } from '../scoring/constants';
 import type { Listing, Preference } from '../domain/types';
 
@@ -81,5 +82,68 @@ describe('minimum score comes from the admin setting', () => {
   it('treats an undefined override as "use the setting"', async () => {
     const result = await service(80).rankWithStats([strong, weak], pref, { limit: 10, minScore: undefined, now: listedAt });
     expect(result.minScore).toBe(80);
+  });
+
+  it('treats null as "use the setting", not as an explicit zero', async () => {
+    const result = await service(80).rankWithStats([strong, weak], pref, { limit: 10, minScore: null as unknown as undefined, now: listedAt });
+    expect(result.minScore).toBe(80);
+  });
+});
+
+describe('rankListings threshold + page reporting', () => {
+  function ranker(minScore: number, enabled = true) {
+    const settings = { getSettings: jest.fn(async () => ({ weights: {}, minScore, historyLimit: 12, enabled, alerts: {} })) };
+    const stats = { get: jest.fn(async () => 7000) };
+    return new MatchingService(
+      { findCandidates: jest.fn(async () => []) } as never,
+      stats as never,
+      settings as never,
+      { buildBehavioralProfile: jest.fn(async () => null) } as never,
+      { findOne: jest.fn(async () => null) } as never,
+    );
+  }
+
+  const medium = listing({ id: 'MEDIUM', area: 'Ntinda', lat: 0.34, lon: 32.60 });
+
+  it('reports passedThreshold growing as the floor drops, independent of limit', () => {
+    const strict = ranker(90).rankListings([strong, medium, weak], pref, { limit: 1, minScore: 90 });
+    const loose = ranker(0).rankListings([strong, medium, weak], pref, { limit: 1, minScore: 0 });
+    expect(strict.passedThreshold).toBeLessThan(loose.passedThreshold);
+    expect(loose.passedThreshold).toBe(3);
+    expect(loose.returned).toBe(1);
+  });
+
+  it('returns everything ranked by score when minScore is 0 (within the raised limit)', () => {
+    const page = ranker(0).rankListings([weak, strong, medium], pref, { limit: 200, minScore: 0 });
+    expect(page.items.map((item) => item.listing.id)).toEqual(['STRONG', 'MEDIUM', 'WEAK']);
+    const scores = page.items.map((item) => item.score);
+    expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+  });
+
+  it('scores no-signal cold-start listings near 50 so thresholds still bite', () => {
+    const blankPref: Preference = { listingType: 'rent', currency: 'UGX' };
+    const page = ranker(40).rankListings([strong], blankPref, { limit: 10, minScore: 40, allowFallback: true });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0].score).toBeGreaterThanOrEqual(50);
+    expect(page.items[0].score).toBeLessThan(60);
+    const strict = ranker(65).rankListings([strong], blankPref, { limit: 10, minScore: 65, allowFallback: true });
+    expect(strict.passedThreshold).toBe(0);
+  });
+
+  it('returns an empty page when the engine is disabled', async () => {
+    const off = ranker(40, false);
+    const page = await off.recommendForUser(pref, {});
+    expect(page.items).toHaveLength(0);
+    expect(page.returned).toBe(0);
+  });
+});
+
+describe('weight aggregation', () => {
+  it('a zeroed weight disables the signal symmetrically', () => {
+    const parts = { location: 1, price: 0 };
+    const withZero = aggregateParts(parts, { price: 0 });
+    const locationOnly = aggregateParts({ location: 1 }, {});
+    expect(withZero.base).toBeCloseTo(locationOnly.base, 10);
+    expect(withZero.totalWeight).toBeCloseTo(0.25, 10);
   });
 });

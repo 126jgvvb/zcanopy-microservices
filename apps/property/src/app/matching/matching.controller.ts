@@ -192,6 +192,7 @@ export class MatchingController {
       meta: {
         candidates: result.page.candidates,
         passedHardFilters: result.page.passedHardFilters,
+        passedThreshold: result.page.passedThreshold,
         returned: result.page.returned,
         minScore: result.page.minScore,
       },

@@ -97,6 +97,7 @@ message GetSimilarPropertiesRequest {
   string deviceId = 4;
   string customerId = 5;
   int32 minScore = 6;
+  bool hasMinScore = 7;
 }
 
 message GetSimilarPropertiesResponse {
@@ -1184,6 +1185,7 @@ message RecommendationMeta {
   int32 passedHardFilters = 2;
   int32 returned = 3;
   int32 minScore = 4;
+  int32 passedThreshold = 5;
 }
 
 message GetRecommendationsResponse {

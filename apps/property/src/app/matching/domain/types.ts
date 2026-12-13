@@ -143,6 +143,10 @@ export interface MatchPage {
   items: Match[];
   candidates: number;
   passedHardFilters: number;
+  // How many listings cleared the minScore threshold (before limit/offset).
+  // Lets callers/admins confirm that lowering the threshold actually admits
+  // more listings even when the returned page is capped.
+  passedThreshold: number;
   returned: number;
   minScore: number;
 }

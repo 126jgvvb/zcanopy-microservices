@@ -114,6 +114,9 @@ export class RecommendationController {
       // An absent query parameter must stay absent: coercing it to 0 used to mean
       // "no relevance floor at all" and silently overrode the admin setting.
       minScore: num(query.minScore),
+      // Presence flag so an explicit minScore=0 ("no floor") survives the
+      // proto3 zero-value collapse instead of reverting to the admin default.
+      hasMinScore: num(query.minScore) != null,
     });
   }
 }

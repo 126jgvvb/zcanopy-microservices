@@ -139,13 +139,31 @@ export class MatchingService {
    * sending minScore 40 on every request is exactly that case.
    */
   private async resolveMinScore(explicit?: number | null): Promise<number> {
-    if (Number.isFinite(Number(explicit))) return Number(explicit);
+    // `null`/empty string must NOT read as 0 — proto3 collapses an unset
+    // threshold to those, and treating them as an explicit 0 silently disabled
+    // the admin-configured floor.
+    if (explicit != null && explicit !== '' && Number.isFinite(Number(explicit))) {
+      return Number(explicit);
+    }
     const settings = await this.settings.getSettings();
     return settings.minScore ?? DEFAULT_MIN_SCORE;
   }
 
+  /**
+   * The admin "engine enabled" switch. When off, personalized ranking is
+   * bypassed and callers fall back to their direct (newest-first) queries, so
+   * turning recommendations off actually turns them off.
+   */
+  async isEnabled(): Promise<boolean> {
+    const settings = await this.settings.getSettings();
+    return settings.enabled !== false;
+  }
+
   async recommendForUser(pref: Preference, opts: RecommendForUserOptions = {}): Promise<MatchPage> {
     const settings = await this.settings.getSettings();
+    if (settings.enabled === false) {
+      return this.rankListings([], pref, { ...opts, limit: 0, minScore: opts.minScore ?? settings.minScore ?? DEFAULT_MIN_SCORE });
+    }
     const enriched = await this.enrichPreference(pref, opts, settings.historyLimit, settings.weights);
     const candidates = await this.candidates.findCandidates(enriched.pref);
     return this.rankListings(candidates, enriched.pref, {
@@ -160,6 +178,12 @@ export class MatchingService {
     page: MatchPage;
   }> {
     const settings = await this.settings.getSettings();
+    if (settings.enabled === false) {
+      return {
+        results: [],
+        page: this.rankListings([], pref, { ...opts, limit: 0, minScore: settings.minScore ?? DEFAULT_MIN_SCORE }),
+      };
+    }
     const enriched = await this.enrichPreference(pref, opts, settings.historyLimit, settings.weights);
     const candidates = await this.candidates.findCandidates(enriched.pref);
     const byId = new Map(candidates.map((listing) => [listing.id, listing]));
@@ -231,7 +255,12 @@ export class MatchingService {
 
   rankListings(listings: readonly Listing[], pref: Preference, opts: RecommendationOptions & { allowFallback?: boolean } = {}): MatchPage {
     const minScore = Number.isFinite(opts.minScore) ? (opts.minScore as number) : DEFAULT_MIN_SCORE;
-    const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
+    // 0 is a valid limit: it means "count everything, return nothing" and is
+    // how the disabled-engine path reports zero results. Callers that actually
+    // want items get the default page size; wide admin sweeps are capped at
+    // 200 instead of 50 so a lowered minScore really does surface more (and,
+    // with paging, everything the candidate pool holds).
+    const limit = Math.max(0, Math.min(200, opts.limit ?? 10));
     const offset = Math.max(0, opts.offset ?? 0);
     const now = opts.now ?? new Date();
     const allowFallback = opts.allowFallback === true;
@@ -244,7 +273,7 @@ export class MatchingService {
     }
 
     const sorted = sortMatches(scored);
-    const items = sorted.slice(offset, offset + limit);
+    const items = limit === 0 ? [] : sorted.slice(offset, offset + limit);
 
     return {
       items: items.map(({ listing, score, breakdown, reasons }) => ({
@@ -255,6 +284,7 @@ export class MatchingService {
       })),
       candidates: listings.length,
       passedHardFilters: passed.length,
+      passedThreshold: sorted.length,
       returned: items.length,
       minScore,
     };
@@ -269,10 +299,15 @@ export class MatchingService {
     const scored = scoreListing(listing, pref, ctx);
     if (scored) return scored;
     if (!allowFallback) return null;
+    // No comparable preference signal exists for this listing. Scoring it ~100
+    // made cold-start listings pass every threshold (so minScore appeared to
+    // have no effect) and collapsed the ranking into near-ties. A neutral prior
+    // of 50, nudged by listing quality, keeps cold-start results usable while
+    // making the admin threshold behave as advertised.
     const boost = qualityBoost(listing, ctx.now);
     return {
       listing,
-      score: Math.min(100, Math.round(boost * 100 * 10) / 10),
+      score: round1(Math.min(100, 50 * boost)),
       breakdown: {},
       reasons: [{ code: 'DEFAULT_RECOMMENDATION', tone: 'good', text: 'A good starting point for you' }],
       qualityBoost: boost,
@@ -283,10 +318,10 @@ export class MatchingService {
     entities: readonly PropertyEntity[],
     pref: Preference,
     opts: RecommendationOptions & { typicalFor?: (listing: Listing) => Promise<number | null> } = {},
-  ): Promise<{ items: MatchEntityResult[]; candidates: number; passedHardFilters: number; returned: number; minScore: number }> {
+  ): Promise<{ items: MatchEntityResult[]; candidates: number; passedHardFilters: number; passedThreshold: number; returned: number; minScore: number }> {
     const listings = entities.map(toListing);
     const minScore = await this.resolveMinScore(opts.minScore);
-    const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
+    const limit = Math.max(0, Math.min(200, opts.limit ?? 10));
     const offset = Math.max(0, opts.offset ?? 0);
     const now = opts.now ?? new Date();
     const passed = listings.filter((listing) => passesHardFilters(listing, pref));
@@ -306,7 +341,7 @@ export class MatchingService {
     }
 
     const sorted = sortMatches(scored) as Array<ScoredListing & { entity: PropertyEntity }>;
-    const items = sorted.slice(offset, offset + limit);
+    const items = limit === 0 ? [] : sorted.slice(offset, offset + limit);
     return {
       items: items.map((item) => ({
         entity: item.entity,
@@ -317,6 +352,7 @@ export class MatchingService {
       })),
       candidates: listings.length,
       passedHardFilters: passed.length,
+      passedThreshold: sorted.length,
       returned: items.length,
       minScore,
     };
@@ -496,13 +532,14 @@ export class MatchingService {
     }
 
     const sorted = sortMatches(scored);
-    const limit = Math.max(1, Math.min(50, opts.limit ?? 10));
+    const limit = Math.max(0, Math.min(200, opts.limit ?? 10));
     const offset = Math.max(0, opts.offset ?? 0);
-    const items = sorted.slice(offset, offset + limit);
+    const items = limit === 0 ? [] : sorted.slice(offset, offset + limit);
     return {
       items,
       candidates: listings.length,
       passedHardFilters: passed.length,
+      passedThreshold: sorted.length,
       returned: items.length,
       minScore,
     };

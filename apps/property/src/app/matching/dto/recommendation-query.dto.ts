@@ -132,7 +132,7 @@ export function parseRecommendationRequest(body: unknown): RecommendationQueryIn
   const location = parseLocation(body.location);
   const weights = parseWeights(body.weights);
   const minScore = optionalNumber(body.minScore, 'minScore', { min: 0, max: 100 });
-  const limit = optionalNumber(body.limit, 'limit', { integer: true, min: 1, max: 50 });
+  const limit = optionalNumber(body.limit, 'limit', { integer: true, min: 1, max: 200 });
   const offset = optionalNumber(body.offset, 'offset', { integer: true, min: 0 });
   const deviceId = optionalString(body.deviceId, 'deviceId');
   const customerId = optionalString(body.customerId, 'customerId');

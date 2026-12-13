@@ -1679,6 +1679,10 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
   } | null> {
     const identity = this.identityFromDto(dto);
     if (!this.matching || (!identity.deviceId && !identity.customerId && !(dto as any).personalize)) return null;
+    // Engine switched off in the admin dashboard: skip personalization entirely
+    // so these endpoints fall back to their direct (newest-first) queries
+    // instead of returning an empty "personalized" page.
+    if (!(await this.matching.isEnabled())) return null;
     const limit = Math.max(1, Math.min(50, Number(opts.limit ?? dto.limit) || 10));
     const page = Math.max(1, Number(opts.page ?? dto.page) || 1);
     const pref = { ...this.searchPreferenceFromDto(dto), ...(opts.extraPreference ?? {}) };
@@ -1690,7 +1694,9 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         limit,
         offset: (page - 1) * limit,
       });
-      return { results: result.results, total: result.page.passedHardFilters };
+      // `total` must reflect what actually cleared the admin's minScore floor;
+      // reporting the pre-threshold candidate count made the setting look inert.
+      return { results: result.results, total: result.page.passedThreshold };
     } catch (err) {
       this.logger.warn(`Recommendation ranking failed, falling back to direct query: ${(err as Error).message}`);
       return null;
@@ -2802,7 +2808,7 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
     }
   }
 
-  async getSimilarProperties(dto: { customerId: string; deviceId?: string | null; propertyId: string; limit?: number; minScore?: number }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
+  async getSimilarProperties(dto: { customerId: string; deviceId?: string | null; propertyId: string; limit?: number; minScore?: number; hasMinScore?: boolean }): Promise<{ properties: Array<{ id: string; title: string; description: string; propertyType: string; location: string; brokersUniqueCode: string; isAvailable: boolean; createdAt: Date; photoCount: number; videoCount: number; postgisSpatialField: string | null; imageUrl: string[]; videoUrl: string[]; price: number; brokerBookingFee: number; distanceKm: number | null; bookingState: any; totalBrokerProperties: number }>; total: number }> {
     try {
       const property = await this.propertyRepo.findOne({ where: { id: dto.propertyId } });
       if (!property) {
@@ -2822,14 +2828,14 @@ async createCustomerBooking(dto: { customerId: string; propertyId: string; custo
             personalize: true,
             limit,
             offset: 0,
-            // proto3 cannot distinguish unset from 0, and the transport defaults to 0;
-            // only a positive value is a genuine client override, otherwise the
-            // admin-configured minimum applies.
-            minScore: Number(dto.minScore) > 0 ? Number(dto.minScore) : undefined,
+            // Use the explicit hasMinScore presence flag instead of `> 0`, so a
+            // caller can deliberately request an unthrottled floor (minScore 0).
+            // Only when the flag is absent do we defer to the admin setting.
+            minScore: dto.hasMinScore ? Number(dto.minScore) : undefined,
           });
           const properties = await this.enrichPropertyRows(result.results.map((r) => r.entity), { distanceFrom: geo });
           if (properties.length > 0 || result.results.length > 0) {
-            return { properties, total: result.page.passedHardFilters || properties.length };
+            return { properties, total: result.page.passedThreshold || properties.length };
           }
         } catch (err) {
           this.logger.warn(`Similar property matching failed, falling back to legacy query: ${(err as Error).message}`);

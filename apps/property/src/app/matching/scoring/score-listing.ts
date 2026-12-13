@@ -26,18 +26,30 @@ export interface AggregateResult {
 export function aggregateParts(parts: Record<string, number>, overrides: Partial<Weights> = {}): AggregateResult {
   const keys = Object.keys(parts);
   const requested = { ...DEFAULT_WEIGHTS, ...overrides };
+  // One weight per criterion, used consistently in the numerator, the
+  // denominator and the deal-breaker share. An explicit 0 disables the signal
+  // entirely — previously a 0 weight still entered the numerator via the
+  // default table while being excluded from totalWeight, mis-normalizing base.
   const weightFor = (key: string): number => {
     const value = (requested as unknown as Record<string, unknown>)[key];
-    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+    return value;
   };
 
-  let totalWeight = keys.reduce((sum, key) => sum + weightFor(key), 0);
+  const weights = new Map(keys.map((key) => [key, weightFor(key)]));
+  let totalWeight = keys.reduce((sum, key) => sum + (weights.get(key) as number), 0);
+
+  // A fully zeroed weight table would make every listing score 0; fall back to
+  // the defaults for the present signals so ranking keeps working.
   if (!Number.isFinite(totalWeight) || totalWeight <= 0) {
     const fallback = DEFAULT_WEIGHTS as unknown as Record<string, unknown>;
-    totalWeight = keys.reduce((sum, key) => {
+    weights.clear();
+    for (const key of keys) {
       const value = fallback[key];
-      return sum + (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-    }, 0);
+      const weight = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+      weights.set(key, weight);
+    }
+    totalWeight = keys.reduce((sum, key) => sum + (weights.get(key) as number), 0);
   }
 
   if (totalWeight <= 0) {
@@ -46,29 +58,14 @@ export function aggregateParts(parts: Record<string, number>, overrides: Partial
 
   let base = 0;
   for (const key of keys) {
-    const weight = weightFor(key);
-    const fallback = DEFAULT_WEIGHTS as unknown as Record<string, unknown>;
-    const effectiveWeight =
-      Number.isFinite(weight) && weight > 0
-        ? weight
-        : typeof fallback[key] === 'number'
-          ? fallback[key] as number
-          : 0;
-    if (effectiveWeight > 0) base += parts[key] * effectiveWeight;
+    const weight = weights.get(key) as number;
+    if (weight > 0) base += parts[key] * weight;
   }
   base = base / totalWeight;
 
-  const heavyKeys = keys.filter((key) => {
-    const weight = weightFor(key);
-    const fallback = DEFAULT_WEIGHTS as unknown as Record<string, unknown>;
-    const effectiveWeight =
-      Number.isFinite(weight) && weight > 0
-        ? weight
-        : typeof fallback[key] === 'number'
-          ? fallback[key] as number
-          : 0;
-    return effectiveWeight / totalWeight >= DEAL_BREAKER_HEAVY_SHARE;
-  });
+  const heavyKeys = keys.filter(
+    (key) => ((weights.get(key) as number) / totalWeight) >= DEAL_BREAKER_HEAVY_SHARE,
+  );
 
   const worstHeavy = heavyKeys.length === 0 ? 1 : Math.min(...heavyKeys.map((key) => parts[key]));
   const dealBreakerApplied = worstHeavy < DEAL_BREAKER_THRESHOLD;
