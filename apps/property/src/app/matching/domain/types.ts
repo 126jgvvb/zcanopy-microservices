@@ -52,6 +52,13 @@ export interface LocationPreference {
   district?: string;
   city?: string;
   box?: BoundingBox;
+  // True only when the caller (or their active search filters) explicitly set
+  // a radius. A bare device point must nudge ranking, never prune the pool.
+  explicitRadius?: boolean;
+  // True when this location was inferred from behavioral history or a
+  // template rather than chosen by the caller. Inferred locations are
+  // scoring inputs only and must not hard-filter candidates.
+  derived?: boolean;
 }
 
 export interface Weights {

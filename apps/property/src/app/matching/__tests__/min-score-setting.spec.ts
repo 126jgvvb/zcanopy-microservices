@@ -138,6 +138,56 @@ describe('rankListings threshold + page reporting', () => {
   });
 });
 
+describe('floor 0 surfaces the whole platform (small-catalogue regression)', () => {
+  function ranker() {
+    const settings = { getSettings: jest.fn(async () => ({ weights: {}, minScore: 0, historyLimit: 12, enabled: true, alerts: {} })) };
+    const stats = { get: jest.fn(async () => 7000) };
+    return new MatchingService(
+      { findCandidates: jest.fn(async () => []) } as never,
+      stats as never,
+      settings as never,
+      { buildBehavioralProfile: jest.fn(async () => null) } as never,
+      { findOne: jest.fn(async () => null) } as never,
+    );
+  }
+
+  // A tiny platform: one rent match, one SALE listing, one far away WITHOUT a
+  // GPS pin, one grossly over budget. The old pipeline dropped all but the
+  // first before the threshold ever ran, so minScore 0 still looked broken.
+  const rentals = [
+    strong,
+    listing({ id: 'SALE', listingType: 'sale', price: 90_000_000 }),
+    listing({ id: 'NOPIN', lat: undefined, lon: undefined, area: 'Munyonyo' }),
+    listing({ id: 'EXPENSIVE', price: 5_000_000, area: 'Kololo' }),
+  ];
+  const homePoint: Preference = {
+    listingType: 'rent',
+    currency: 'UGX',
+    budgetMax: 250_000,
+    location: { lat: 0.31, lon: 32.58, radiusKm: 3, derived: true },
+  };
+
+  it('returns every kind, pinned or not, ordered by score at minScore 0', () => {
+    const page = ranker().rankListings(rentals, homePoint, { limit: 200, minScore: 0 });
+    const ids = page.items.map((item) => item.listing.id);
+    expect(page.passedThreshold).toBe(4);
+    expect(ids).toContain('SALE');
+    expect(ids).toContain('NOPIN');
+    expect(ids).toContain('EXPENSIVE');
+    // still ordered by relevance, not shuffled
+    const scores = page.items.map((item) => item.score);
+    expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+    expect(ids[0]).toBe('STRONG');
+  });
+
+  it('resumes hiding irrelevant stock as the floor rises', () => {
+    const mid = ranker().rankListings(rentals, homePoint, { limit: 200, minScore: 50 });
+    expect(mid.passedThreshold).toBeLessThan(4);
+    const strict = ranker().rankListings(rentals, homePoint, { limit: 200, minScore: 95 });
+    expect(strict.items.map((item) => item.listing.id)).toEqual(['STRONG']);
+  });
+});
+
 describe('weight aggregation', () => {
   it('a zeroed weight disables the signal symmetrically', () => {
     const parts = { location: 1, price: 0 };

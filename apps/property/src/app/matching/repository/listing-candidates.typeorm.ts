@@ -30,19 +30,25 @@ export class TypeormListingCandidatesRepository implements ListingCandidatesRepo
       .andWhere('property.showOnLandingPage = :showOnLandingPage', { showOnLandingPage: true });
 
     const kind = normalizeToken(pref.listingType);
-    qb.andWhere(
-      `(LOWER(property.listingKind) = :listingKind${kind === 'rent' ? ' OR property.listingKind IS NULL OR LOWER(property.listingKind) = \'\'' : ''})`,
-      { listingKind: kind },
-    );
+    // Only prune by rent/sale when the caller (or an active search filter)
+    // actually asked for a kind. The engine's default of 'rent' exists for
+    // scoring, and applying it here silently hid every sale listing — so even
+    // minScore 0 never returned the whole platform.
+    if (pref.requestedListingType) {
+      qb.andWhere(
+        `(LOWER(property.listingKind) = :listingKind${kind === 'rent' ? ' OR property.listingKind IS NULL OR LOWER(property.listingKind) = \'\'' : ''})`,
+        { listingKind: kind },
+      );
+    }
 
     if (normalizeToken(pref.currency) !== 'ugx') {
       return [];
     }
 
-    if (pref.budgetMax != null && pref.budgetMax > 0) {
-      qb.andWhere('property.price <= :hardBudgetMax', { hardBudgetMax: pref.budgetMax * 1.25 });
-    }
-
+    // pref.budgetMax is a *preference* (it may be inferred from history or
+    // templates); scorePrice already collapses over-budget listings toward 0,
+    // so the admin threshold decides whether they survive. candidateMaxPrice
+    // stays reserved for genuinely hard bounds set by internal callers.
     if (pref.candidateMaxPrice != null && pref.candidateMaxPrice > 0) {
       qb.andWhere('property.price <= :candidateMaxPrice', { candidateMaxPrice: pref.candidateMaxPrice });
     }
@@ -120,6 +126,13 @@ export class TypeormListingCandidatesRepository implements ListingCandidatesRepo
     const loc = pref.location;
     if (!loc) return;
 
+    // A bare device/GPS point (no caller-chosen radius, no named area) is a
+    // ranking hint, not a filter. Pruning to ~3x(default) radius in SQL also
+    // dropped every listing published without coordinates, since their postgis
+    // field is NULL and they can match no window. scoreLocation already pushes
+    // far-away listings toward 0, so the admin threshold governs them instead.
+    if (loc.derived && !loc.explicitRadius) return;
+
     const radiusKm =
       Number.isFinite(loc.radiusKm) && loc.radiusKm != null ? Math.max(0.0001, loc.radiusKm) : DEFAULT_RADIUS_KM;
     const windowKm = REACH_MULTIPLIER * radiusKm;
@@ -176,7 +189,7 @@ export class TypeormListingCandidatesRepository implements ListingCandidatesRepo
       return;
     }
 
-    if (hasPoint) {
+    if (hasPoint && (loc.explicitRadius || areas.length > 0 || district || city)) {
       qb.andWhere(new Brackets((pointQb) => {
         pointQb
           .where(

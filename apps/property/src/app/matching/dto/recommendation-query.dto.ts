@@ -78,11 +78,12 @@ function parseLocation(value: unknown): LocationPreference | undefined {
   const lat = optionalNumber(value.lat, 'location.lat', { min: -90, max: 90 });
   const lon = optionalNumber(value.lon, 'location.lon', { min: -180, max: 180 });
   const radiusKm = optionalNumber(value.radiusKm ?? value.radius, 'location.radiusKm', { min: 0.1, max: 50 });
+  const hasExplicitRadius = radiusKm != null || value.hasRadius === true;
   const areas = stringArray(value.areas, 'location.areas');
   const district = optionalString(value.district, 'location.district');
   const city = optionalString(value.city, 'location.city');
   if ((lat == null) !== (lon == null)) throw new BadRequestException('location.lat and location.lon must be provided together');
-  return { lat, lon, radiusKm: radiusKm ?? 3, areas, district, city, box };
+  return { lat, lon, radiusKm: radiusKm ?? 3, areas, district, city, box, explicitRadius: hasExplicitRadius };
 }
 
 function parseWeights(value: unknown): Partial<Weights> | undefined {

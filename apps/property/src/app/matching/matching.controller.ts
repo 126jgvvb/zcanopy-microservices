@@ -150,6 +150,7 @@ export class MatchingController {
             areas: req.location.areas,
             district: req.location.district,
             city: req.location.city,
+            hasRadius: locationHasRadius(req.location),
             box: locationHasBox(req.location)
               ? {
                   latMin: req.location.latMin,

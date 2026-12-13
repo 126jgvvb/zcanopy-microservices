@@ -173,15 +173,25 @@ describe('aggregation and ranking', () => {
 });
 
 describe('hard filters', () => {
-  const p = pref({ budgetMax: 1000, mustHaveAmenities: ['security'] });
+  const p = pref({ budgetMax: 1000, mustHaveAmenities: ['security'], requestedListingType: true });
 
-  it('excludes wrong listing, inactive listings, missing must-have amenities and high prices', () => {
+  it('excludes wrong kind when explicitly requested, wrong currency, missing must-have amenities, inactive', () => {
     expect(passesHardFilters(listing({ listingType: 'sale' }), p)).toBe(false);
     expect(passesHardFilters(listing({ currency: 'EUR' }), p)).toBe(false);
     expect(passesHardFilters(listing({ amenities: [] }), p)).toBe(false);
-    expect(passesHardFilters(listing({ amenities: ['security'], price: 1250 }), p)).toBe(true);
-    expect(passesHardFilters(listing({ amenities: ['security'], price: 1251 }), p)).toBe(false);
+    expect(passesHardFilters(listing({ amenities: ['security'] }), p)).toBe(true);
     expect(passesHardFilters(listing({ active: false, amenities: ['security'] }), p)).toBe(false);
+  });
+
+  it('no longer hard-excludes over-budget listings (score + threshold handle them)', () => {
+    // Previously anything above budgetMax * 1.25 was dropped here, silently
+    // hiding stock the admin expected a low minScore to surface.
+    expect(passesHardFilters(listing({ amenities: ['security'], price: 5_000 }), p)).toBe(true);
+  });
+
+  it('lets sale listings through when the caller did not request a kind', () => {
+    const anyKind = pref({ mustHaveAmenities: ['security'] });
+    expect(passesHardFilters(listing({ listingType: 'sale', amenities: ['security'] }), anyKind)).toBe(true);
   });
 });
 

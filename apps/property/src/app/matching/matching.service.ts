@@ -406,6 +406,9 @@ export class MatchingService {
   preferenceFromListing(base: Listing, deviceId?: string | null, customerId?: string | null): Preference {
     return {
       listingType: base.listingType,
+      // The base listing's kind is a real constraint here: "similar to this
+      // rental" must stay within rentals even when the threshold drops.
+      requestedListingType: true,
       currency: base.currency,
       propertyTypes: [base.propertyType],
       budgetMin: base.price > 0 ? base.price * 0.8 : undefined,
@@ -456,6 +459,9 @@ export class MatchingService {
           areas: profile?.areas,
           district: profile?.district,
           city: profile?.city,
+          // Inferred from history: ranks by proximity, but must never prune the
+          // candidate pool, or a cold device would only ever see its last area.
+          derived: true,
         }
       : undefined;
     const locationFromTemplate = templatePayload.lat != null || templatePayload.areas?.length || templatePayload.district || templatePayload.city
@@ -466,6 +472,8 @@ export class MatchingService {
           areas: templatePayload.areas,
           district: templatePayload.district,
           city: templatePayload.city,
+          explicitRadius: templatePayload.radiusKm != null,
+          derived: true,
         }
       : undefined;
 

@@ -1632,9 +1632,14 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     const hasPoint = dto.lat != null && dto.lng != null && (dto.lat !== 0 || dto.lng !== 0 || dto.hasLocationPoint === true);
     const propertyTypes = dto.propertyType ? [String(dto.propertyType).trim()].filter(Boolean) : undefined;
     const areas = [dto.subCounty, dto.location].map((v: unknown) => String(v || '').trim()).filter(Boolean);
+    const requestedRadius = Number(dto.radiusKm || dto.radius) > 0 ? Number(dto.radiusKm || dto.radius) : undefined;
+    const rawKind = String(dto.listingKind ?? dto.listingType ?? '').trim();
 
     return {
       listingType: normalizedKind,
+      // Only an explicit rent/sale selection from the search filters is a hard
+      // constraint; the normalizeListingKind default is a scoring fallback.
+      requestedListingType: rawKind.length > 0,
       currency: 'UGX',
       propertyTypes,
       candidatePropertyTypes: propertyTypes,
@@ -1646,7 +1651,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         ? {
             lat: Number(dto.lat),
             lon: Number(dto.lng),
-            radiusKm: Number(dto.radiusKm || dto.radius) > 0 ? Number(dto.radiusKm || dto.radius) : undefined,
+            radiusKm: requestedRadius,
+            explicitRadius: requestedRadius != null,
             areas: areas.length ? areas : undefined,
             district: dto.district || undefined,
             city: dto.location || dto.district || undefined,
@@ -1656,7 +1662,8 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
               areas: areas.length ? areas : undefined,
               district: dto.district || undefined,
               city: dto.district || dto.location || undefined,
-              radiusKm: Number(dto.radiusKm || dto.radius) > 0 ? Number(dto.radiusKm || dto.radius) : undefined,
+              radiusKm: requestedRadius,
+              explicitRadius: requestedRadius != null,
             }
           : undefined,
       query: dto.query ? String(dto.query) : undefined,
