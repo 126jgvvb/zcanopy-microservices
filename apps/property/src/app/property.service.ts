@@ -23,7 +23,7 @@ import type { Preference } from './matching/domain/types';
  * Default escrow window (in days) for a booking. The customer can change it
  * from their dashboard; this is what a booking gets when no timeframe is set.
  */
-const DEFAULT_ESCROW_DAYS = 1;
+const DEFAULT_ESCROW_DAYS = 3; // 72 hours
 
 export interface BrokerBookingRow {
   id: string;
