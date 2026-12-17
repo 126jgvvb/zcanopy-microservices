@@ -97,6 +97,7 @@ export class OpportunityController {
         sent: result.sent,
         failed: result.skipped,
         itemsJson: JSON.stringify(result.items),
+        message: result.message,
       };
     } catch (err) {
       return { success: false, identityKey: '', evaluated: 0, sent: 0, failed: 0, itemsJson: '[]', message: (err as Error).message };

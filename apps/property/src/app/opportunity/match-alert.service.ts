@@ -100,14 +100,38 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     evaluated: number;
     sent: number;
     skipped: number;
+    message: string;
     items: Array<{ propertyId: string; title: string; score: number; status: string; detail: string }>;
   }> {
-    const { alerts } = await this.settings.getSettings();
+    const settings = await this.settings.getSettings();
+    const { alerts } = settings;
     const customerId = String(dto.customerId ?? '').trim() || null;
     const deviceId = String(dto.deviceId ?? '').trim() || null;
     if (!customerId && !deviceId) throw new Error('customerId or deviceId is required');
 
     const key = identityKey(customerId, deviceId);
+
+    // Surface the two silent killers of a manual send as explicit outcomes
+    // instead of a bare "evaluated 0": the engine switch and an empty pool.
+    if (settings.enabled === false) {
+      return {
+        identityKey: key,
+        evaluated: 0,
+        sent: 0,
+        skipped: 0,
+        message: 'Recommendation engine is disabled in Algorithm Settings',
+        items: [
+          {
+            propertyId: '-',
+            title: 'Engine disabled',
+            score: 0,
+            status: 'engine-disabled',
+            detail: 'The enabled switch bypasses all personalized ranking, so no property can ever be scored. Turn it on in Algorithm Settings.',
+          },
+        ],
+      };
+    }
+
     const limit = Math.max(1, Math.min(10, Number(dto.limit) || alerts.matchLimitPerAlert));
     // gRPC delivers an unset minScore as undefined; ''/NaN must not collapse to
     // 0 either, or the configured alerts.matchMinScore floor is silently disabled.
@@ -133,6 +157,7 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
     });
 
     const fresh = result.results.filter((item) => !excludeIds.includes(item.entity.id)).slice(0, limit);
+    const alreadySeen = result.results.filter((item) => excludeIds.includes(item.entity.id)).slice(0, limit);
     const items: Array<{ propertyId: string; title: string; score: number; status: string; detail: string }> = [];
     let sent = 0;
     let skipped = 0;
@@ -192,10 +217,38 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    for (const item of alreadySeen) {
+      items.push({
+        propertyId: item.entity.id,
+        title: item.entity.title,
+        score: item.score,
+        status: 'already-seen',
+        detail: `viewed or alerted in the last ${alerts.dedupeDays}d — hidden until it ages out`,
+      });
+    }
+
+    const pageStats = result.page;
+    const funnel = `pool ${pageStats.candidates} · passed filters ${pageStats.passedHardFilters} · at/above score ${minScore}: ${pageStats.passedThreshold} · fresh ${fresh.length}`;
+    const sessionNote = session ? '' : ' · no stored session for this identity, scored cold-start';
+
+    if (!fresh.length) {
+      // "evaluated 0" is useless without the stage that emptied it; name the one
+      // that did, in the order the pipeline lost listings.
+      const cause =
+        pageStats.candidates === 0
+          ? 'candidate pool is empty: nothing is available + on the landing page (or the saved-search area/type matches no listing)'
+          : pageStats.passedHardFilters === 0
+            ? 'every candidate failed a hard filter (budget/location/type from the saved search or behavior profile)'
+            : pageStats.passedThreshold === 0
+              ? 'no listing scored at or above the minimum match score'
+              : 'everything above the floor was already seen or alerted (dedupe window)';
+      items.unshift({ propertyId: '-', title: 'Nothing to send', score: 0, status: 'no-matches', detail: cause });
+    }
+
     this.logger.log(
-      `Manual match alerts for ${key}: evaluated=${result.results.length} sent=${sent} failed=${skipped}${dto.dryRun ? ' (dry run)' : ''}`,
+      `Manual match alerts for ${key}: ${funnel} sent=${sent} failed=${skipped}${dto.dryRun ? ' (dry run)' : ''}`,
     );
-    return { identityKey: key, evaluated: result.results.length, sent, skipped, items };
+    return { identityKey: key, evaluated: pageStats.passedThreshold, sent, skipped, message: `${funnel}${sessionNote}`, items };
   }
 
   async listAlerts(opts: {
