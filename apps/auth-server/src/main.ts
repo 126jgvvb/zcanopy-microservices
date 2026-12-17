@@ -14,9 +14,11 @@ async function bootstrap() {
     origin: configService.get<string>('FRONTEND_URL') || 'http://localhost:3000',
     credentials: true,
   });
-  const port = configService.get<number>('PORT') || 3002;
-
-  const grpcPort = configService.get<number>('GRPC_PORT') || 3002;
+  const configuredPort = Number(configService.get<number>('PORT')) || 3002;
+  const grpcPort = Number(configService.get<number>('GRPC_PORT')) || 3002;
+  // HTTP and gRPC cannot share the same port, so move the HTTP listener when
+  // PORT collides with the gRPC port (which defaults to 3002).
+  const port = configuredPort === grpcPort ? configuredPort + 10 : configuredPort;
 
   app.connectMicroservice<MicroserviceOptions>({
     transport: Transport.GRPC,

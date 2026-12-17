@@ -20,7 +20,7 @@ import * as crypto from 'crypto';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.ADMIN_SERVICE_URL || 'localhost:3006',
+            url: process.env.ADMIN_SERVICE_URL || '127.0.0.1:3006',
             package: 'admin.v1',
              protoPath: join(process.cwd(), 'apps/admin/src/proto/admin.proto'),
           },
@@ -31,7 +31,7 @@ import * as crypto from 'crypto';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.BROKER_SERVICE_URL || 'localhost:3003',
+            url: process.env.BROKER_SERVICE_URL || '127.0.0.1:3003',
             package: 'broker.v1',
          //   protoPath: join(process.cwd(), 'apps/broker/src/proto/broker.proto'),
          protoPath: join(process.cwd(), 'libs/proto-schema/src/proto/broker.proto'),
