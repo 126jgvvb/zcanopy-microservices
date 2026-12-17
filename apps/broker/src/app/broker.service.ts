@@ -844,6 +844,7 @@ private getEmptyBroker(): any {
             const limit = Number(query.limit) || 10;
         
             const [brokers, total] = await this.brokerRepo.findAndCount({
+                where: { isDeleted: false },
                 skip: (page - 1) * limit,
                 take: limit,
             });
@@ -2313,7 +2314,7 @@ private getEmptyBroker(): any {
             const limit = Number(query.limit) || 10;
         
             const [brokers, total] = await this.brokerRepo.findAndCount({
-                where: { isVerified: false },
+                where: { isVerified: false, isDeleted: false },
                 skip: (page - 1) * limit,
                 take: limit,
                 order: { createdAt: 'DESC' },
@@ -2335,6 +2336,7 @@ private getEmptyBroker(): any {
         try {
             const limit = Number(query.limit) || 10;
             const brokers = await this.brokerRepo.find({
+                where: { isDeleted: false },
                 order: { createdAt: 'DESC' },
                 take: limit,
             });
@@ -4370,7 +4372,7 @@ private getEmptyBroker(): any {
                     }
                 }
             }
-            if (!broker) {
+            if (!broker || broker.isDeleted) {
                 throw new NotFoundException('Broker not found');
             }
 
@@ -4959,7 +4961,7 @@ private getEmptyBroker(): any {
                 };
             }
 
-            const broker = await this.brokerRepo.findOne({ where: { email: dto.email } });
+            const broker = await this.brokerRepo.findOne({ where: { email: dto.email, isDeleted: false } });
             if (!broker) {
                 this.logger.warn(`Broker not found for validation: email=${dto.email}`);
                 return {
