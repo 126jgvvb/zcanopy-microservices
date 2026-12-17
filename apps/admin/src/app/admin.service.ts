@@ -1091,7 +1091,7 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException('Only super admin can delete brokers');
       }
 
-      const result = await lastValueFrom(
+      const result: any = await lastValueFrom(
         this.brokerClient.getService('BrokerService').deleteBroker({ id: dto.brokerId }),
       );
       return {
