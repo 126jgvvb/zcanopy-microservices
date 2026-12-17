@@ -655,12 +655,13 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Lets the customer configure the escrow countdown for one of their
-   * bookings: the timeframe in days and whether the countdown runs at all.
-   * Disabling the countdown keeps the funds held until the customer manually
-   * releases them (no automatic reversal).
+   * bookings: the timeframe in days or minutes and whether the countdown runs
+   * at all. Passing `reset: true` re-enables the countdown at the platform
+   * default (72 hours). Disabling the countdown keeps the funds held until the
+   * customer manually releases them (no automatic reversal).
    */
   async setBookingEscrow(
-    dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; escrowDays?: number; escrowMinutes?: number; escrowEnabled?: boolean },
+    dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; escrowDays?: number; escrowMinutes?: number; escrowEnabled?: boolean; reset?: boolean },
   ): Promise<{ success: boolean; message: string; bookingCode?: string; escrowEnabled?: boolean; escrowDays?: number; escrowMinutes?: number; escrowEndsAt?: string }> {
     try {
       if (!dto.bookingCode) {
@@ -684,14 +685,18 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException('This booking is no longer active');
       }
 
-      const escrowEnabled = dto.escrowEnabled !== false;
-      const escrowDays = Math.max(1, Math.min(365, Math.floor(Number(dto.escrowDays) || DEFAULT_ESCROW_DAYS)));
+      const reset = dto.reset === true;
+      const escrowEnabled = reset ? true : dto.escrowEnabled !== false;
+      const escrowDays = reset
+        ? DEFAULT_ESCROW_DAYS
+        : Math.max(1, Math.min(365, Math.floor(Number(dto.escrowDays) || DEFAULT_ESCROW_DAYS)));
 
-      // A minute-granular countdown is a testing helper: it lets the expiry
-      // (and therefore the automatic reversal) be exercised within minutes
-      // instead of waiting for whole days. It only ever shortens the window.
-      const requestedMinutes = Math.floor(Number(dto.escrowMinutes) || 0);
-      const escrowMinutes = escrowEnabled
+      // Minute granularity lets the customer pick hours/minutes and lets the
+      // expiry (and therefore the automatic reversal) be exercised quickly.
+      // Only use it when a positive amount was actually requested, otherwise
+      // the day-based timeframe applies.
+      const requestedMinutes = reset ? 0 : Math.floor(Number(dto.escrowMinutes) || 0);
+      const escrowMinutes = escrowEnabled && requestedMinutes > 0
         ? Math.max(1, Math.min(365 * 24 * 60, requestedMinutes))
         : 0;
 
@@ -707,16 +712,18 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       await this.propertyRepo.save(property);
 
       this.logger.log(
-        `Set booking escrow for bookingCode=${dto.bookingCode}: enabled=${escrowEnabled} days=${escrowDays} minutes=${escrowMinutes} endsAt=${escrowEndsAt}`,
+        `Set booking escrow for bookingCode=${dto.bookingCode}: reset=${reset} enabled=${escrowEnabled} days=${escrowDays} minutes=${escrowMinutes} endsAt=${escrowEndsAt}`,
       );
 
       return {
         success: true,
-        message: escrowEnabled
-          ? escrowMinutes > 0
-            ? `Escrow countdown set to ${escrowMinutes} minute(s). The held funds return to you automatically if it expires.`
-            : `Escrow countdown set to ${escrowDays} day(s). The held funds return to you automatically if it expires.`
-          : 'Escrow countdown disabled. The funds stay held until you release them.',
+        message: reset
+          ? `Escrow countdown reset to ${DEFAULT_ESCROW_DAYS * 24} hours (${DEFAULT_ESCROW_DAYS} days). The held funds return to you automatically if it expires.`
+          : escrowEnabled
+            ? escrowMinutes > 0
+              ? `Escrow countdown set to ${escrowMinutes} minute(s). The held funds return to you automatically if it expires.`
+              : `Escrow countdown set to ${escrowDays} day(s). The held funds return to you automatically if it expires.`
+            : 'Escrow countdown disabled. The funds stay held until you release them.',
         bookingCode: dto.bookingCode,
         escrowEnabled,
         escrowDays,
