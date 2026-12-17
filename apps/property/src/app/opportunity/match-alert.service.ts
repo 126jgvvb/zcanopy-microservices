@@ -109,7 +109,10 @@ export class MatchAlertService implements OnModuleInit, OnModuleDestroy {
 
     const key = identityKey(customerId, deviceId);
     const limit = Math.max(1, Math.min(10, Number(dto.limit) || alerts.matchLimitPerAlert));
-    const minScore = Number.isFinite(Number(dto.minScore)) ? Number(dto.minScore) : alerts.matchMinScore;
+    // gRPC delivers an unset minScore as undefined; ''/NaN must not collapse to
+    // 0 either, or the configured alerts.matchMinScore floor is silently disabled.
+    const rawMinScore = dto.minScore == null || (dto.minScore as unknown) === '' ? NaN : Number(dto.minScore);
+    const minScore = Number.isFinite(rawMinScore) ? Math.max(0, Math.min(100, rawMinScore)) : alerts.matchMinScore;
 
     const session = await this.sessions
       .resolveSession({ deviceId, customerId })

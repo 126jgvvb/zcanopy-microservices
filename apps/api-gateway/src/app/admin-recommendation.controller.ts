@@ -95,11 +95,19 @@ export class AdminRecommendationController {
   @ApiOperation({ summary: 'Score and send recommendation alerts to one customer or device now' })
   async notifyCustomer(@Body() body: any) {
     this.logger.log(`Notify customer request customerId=${body?.customerId} deviceId=${body?.deviceId} dryRun=${body?.dryRun}`);
+    // Empty string / NaN must NOT reach the service as 0 — proto3 has no
+    // presence here, so an unset floor is forwarded as undefined and the
+    // property service falls back to the saved alerts.matchMinScore setting.
+    const rawMinScore = body?.minScore;
+    const minScore = Number(rawMinScore);
     return this.proxyService.forwardToProperty('TriggerCustomerMatchAlerts', {
       customerId: body?.customerId || '',
       deviceId: body?.deviceId || '',
       limit: Math.min(Number(body?.limit) || 3, 10),
-      minScore: body?.minScore != null ? Number(body.minScore) : undefined,
+      minScore:
+        rawMinScore != null && rawMinScore !== '' && Number.isFinite(minScore)
+          ? Math.min(Math.max(minScore, 0), 100)
+          : undefined,
       dryRun: Boolean(body?.dryRun),
     });
   }
