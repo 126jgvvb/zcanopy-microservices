@@ -1931,12 +1931,10 @@ private getEmptyBroker(): any {
                 brokerCode: data.brokerCode,
             });
 
-            this.redisClient.emit('send_property_deleted_sms', {
-                phoneNumber: broker.phoneNumber,
-                username: broker.username,
-                title: data.title,
-                brokerCode: data.brokerCode,
-            });
+            // Property deletions are high-volume. Keep the push and email
+            // confirmation above but skip the SMS so a broker is not charged
+            // (or us billed) for every single deletion. Critical payment and
+            // booking messages still go out by SMS.
         } catch (err) {
             this.logger.error(`Failed to handle broker property deleted for ${data.brokerCode}:`, err);
         }

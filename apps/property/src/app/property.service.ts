@@ -633,6 +633,16 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     return Number(viewer.escrowAmount) > 0;
   }
 
+  /**
+   * True when a property has at least one active booking or customer funds
+   * still held in escrow. Booked properties must not be deleted so booking
+   * history and escrowed funds remain intact.
+   */
+  private hasActiveBooking(property: { allowedViewers?: any[] } | null | undefined): boolean {
+    const viewers = property?.allowedViewers ?? [];
+    return viewers.some((viewer: any) => viewer && (viewer.status === 'booked' || this.viewerHoldsEscrow(viewer)));
+  }
+
   private ownsBooking(
     viewer: AllowedViewer,
     dto: { customerId?: string; customerPhone?: string; customerEmail?: string },
@@ -1443,6 +1453,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException(`Property with id ${trimmed} not found`);
       }
 
+      if (this.hasActiveBooking(property)) {
+        throw new BadRequestException(
+          `Cannot delete property ${trimmed}: it has an active booking. Release or complete the booking before deleting.`,
+        );
+      }
+
       await this.propertyRepo.delete(trimmed);
       this.logger.log(`Deleted property ${trimmed}`);
 
@@ -1469,6 +1485,13 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       const properties = await this.propertyRepo.find({ where: { brokersUniqueCode: brokerCode } });
       if (properties.length === 0) {
         return { success: true, message: `No properties found for broker code ${brokerCode}`, deletedCount: 0 };
+      }
+
+      const booked = properties.filter((property) => this.hasActiveBooking(property));
+      if (booked.length > 0) {
+        throw new BadRequestException(
+          `Cannot delete properties for broker ${brokerCode}: ${booked.length} propert${booked.length === 1 ? 'y has' : 'ies have'} an active booking. Release or complete the booking before deleting.`,
+        );
       }
 
       const ids = properties.map(p => p.id);
