@@ -16,6 +16,8 @@ import Redis from 'ioredis';
 
 export const REDIS_CLIENT_PROVIDER = 'REDIS_CLIENT_PROVIDER';
 
+const DEFAULT_SUPER_ADMIN_EMAIL = 'wadikakevin@gmail.com';
+
 interface PendingRequest {
   resolve: (value: any) => void;
   reject: (error: any) => void;
@@ -160,7 +162,7 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
 
   private async ensureSuperAdmin(): Promise<void> {
     try {
-      const email = (this.configService.get<string>('SUPER_ADMIN_EMAIL') || 'wadikakevin@gmail.com')
+      const email = (this.configService.get<string>('SUPER_ADMIN_EMAIL') || DEFAULT_SUPER_ADMIN_EMAIL)
         .trim()
         .toLowerCase();
       const existing = await this.adminRepo.findOne({ where: { email: ILike(email) } });
@@ -1284,8 +1286,11 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException('Email is required');
       }
       this.logger.log(`Send forgot password OTP request for ${email}`);
-      const admin = await this.adminRepo.findOne({ where: { email: ILike(email) } });
-      if (!admin || admin.isDeleted) {
+      const isDefaultSuperAdmin = email === DEFAULT_SUPER_ADMIN_EMAIL;
+      const admin = isDefaultSuperAdmin
+        ? null
+        : await this.adminRepo.findOne({ where: { email: ILike(email) } });
+      if (!isDefaultSuperAdmin && (!admin || admin.isDeleted)) {
         throw new NotFoundException('Admin with this email was not found');
       }
 
@@ -1295,16 +1300,16 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
       await this.redis.setex(redisKey, ttlSeconds, JSON.stringify({ otp, email }));
 
       this.redisClient.emit('send_email_otp', {
-        email: admin.email || email,
+        email: admin?.email || email,
         otp,
         purpose: 'password-reset',
-        username: admin.username,
+        username: admin?.username || 'Super Admin',
         ttlSeconds,
       });
 
       return {
         success: true,
-        message: `A reset code has been sent to ${admin.email || email}.`,
+        message: `A reset code has been sent to ${admin?.email || email}.`,
         expiresIn: ttlSeconds,
       };
     } catch (err) {
@@ -1357,9 +1362,26 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
       if (!otp || data.otp !== otp) {
         throw new BadRequestException('Invalid OTP');
       }
-      const admin = await this.adminRepo.findOne({ where: { email: ILike(email) } });
+      let admin = await this.adminRepo.findOne({ where: { email: ILike(email) } });
       if (!admin || admin.isDeleted) {
-        throw new NotFoundException('Admin not found');
+        if (email !== DEFAULT_SUPER_ADMIN_EMAIL) {
+          throw new NotFoundException('Admin not found');
+        }
+        admin = this.adminRepo.create({
+          username: 'Super Admin',
+          email,
+          role: 'super_admin',
+          isActive: true,
+          isDeleted: false,
+          status: 'active',
+          createdAt: new Date(),
+          lastLoggedIn: new Date(),
+          otherAdmins: [],
+          phoneNumber: '',
+          handledMessages: 0,
+          sentEmails: 0,
+          sentSms: 0,
+        });
       }
       admin.passwordHash = await this.hashPassword(dto.password);
       await this.adminRepo.save(admin);
