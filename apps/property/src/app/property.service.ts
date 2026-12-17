@@ -686,7 +686,29 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       const reset = dto.reset === true;
-      const escrowEnabled = reset ? true : dto.escrowEnabled !== false;
+      if (!reset && dto.escrowEnabled === false) {
+        // Stopping the countdown is the same as releasing the held funds to the
+        // broker so they can be withdrawn. That action is final: it marks the
+        // funds released, and later escrow changes/resets are rejected.
+        const release = await this.releaseBookingFunds({
+          bookingCode: dto.bookingCode,
+          customerId: dto.customerId,
+          customerPhone: dto.customerPhone,
+          customerEmail: dto.customerEmail,
+        });
+        const after = await this.findBookingByCode(dto.bookingCode);
+        const releasedViewer = after?.viewer;
+        return {
+          success: true,
+          message: `Countdown stopped. ${release.message}`,
+          bookingCode: dto.bookingCode,
+          escrowEnabled: false,
+          escrowDays: releasedViewer?.escrowDays ?? DEFAULT_ESCROW_DAYS,
+          escrowMinutes: releasedViewer?.escrowMinutes ?? 0,
+          escrowEndsAt: releasedViewer?.escrowEndsAt || '',
+        };
+      }
+      const escrowEnabled = true;
       const escrowDays = reset
         ? DEFAULT_ESCROW_DAYS
         : Math.max(1, Math.min(365, Math.floor(Number(dto.escrowDays) || DEFAULT_ESCROW_DAYS)));
@@ -958,7 +980,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       const viewers = property.allowedViewers || [];
-      viewers[viewerIndex] = { ...viewer, fundsReleased: true, fundsReleasedAt: new Date().toISOString() };
+      viewers[viewerIndex] = {
+        ...viewer,
+        escrowEnabled: false,
+        fundsReleased: true,
+        fundsReleasedAt: new Date().toISOString(),
+      };
       property.allowedViewers = viewers;
       await this.propertyRepo.save(property);
 
