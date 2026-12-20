@@ -5,7 +5,7 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 import { Public } from './public.decorator';
 
 /** Default escrow window (in days) when the customer does not set one. */
-const DEFAULT_ESCROW_DAYS = 1;
+const DEFAULT_ESCROW_DAYS = 3; // 72 hours
 
 @ApiTags('web-customer')
 @Controller('web/customer')
@@ -208,15 +208,17 @@ export class WebCustomerController {
   @ApiOperation({ summary: 'Update the escrow countdown settings for a customer booking' })
   async setBookingEscrow(@Param('bookingCode') bookingCode: string, @Req() req: any, @Body() body: any) {
     const customerId = await this.getCustomerId(req);
-    this.logger.log(`Web customer set booking escrow customerId=${customerId} bookingCode=${bookingCode} days=${body?.escrowDays} minutes=${body?.escrowMinutes} enabled=${body?.escrowEnabled}`);
+    const reset = body?.reset === true;
+    this.logger.log(`Web customer set booking escrow customerId=${customerId} bookingCode=${bookingCode} days=${body?.escrowDays} minutes=${body?.escrowMinutes} enabled=${body?.escrowEnabled} reset=${reset}`);
     return this.proxyService.forwardToProperty('SetBookingEscrow', {
       bookingCode,
       customerId,
       customerPhone: body?.customerPhone,
       customerEmail: req?.user?.email || undefined,
-      escrowDays: Number(body?.escrowDays) || DEFAULT_ESCROW_DAYS,
-      escrowMinutes: Number(body?.escrowMinutes) || 0,
-      escrowEnabled: body?.escrowEnabled !== false,
+      escrowDays: reset ? DEFAULT_ESCROW_DAYS : Number(body?.escrowDays) || DEFAULT_ESCROW_DAYS,
+      escrowMinutes: reset ? 0 : Number(body?.escrowMinutes) || 0,
+      escrowEnabled: reset ? true : body?.escrowEnabled !== false,
+      reset,
     });
   }
 

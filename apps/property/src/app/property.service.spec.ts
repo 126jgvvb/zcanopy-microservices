@@ -284,4 +284,94 @@ describe('PropertyService - customer session searches', () => {
       expect(res).toEqual({ success: true, deletedCount: 0 });
     });
   });
+
+  describe('deleteProperty', () => {
+    it('deletes a property without active bookings', async () => {
+      propertyRepo.findOne.mockResolvedValue({
+        id: 'p1',
+        title: 'Villa',
+        brokersUniqueCode: 'B1',
+        allowedViewers: [
+          { customerPhone: '0700000000', status: 'released', escrowEnabled: false, amount: 100 },
+        ],
+      });
+
+      const res = await service.deleteProperty('p1');
+
+      expect(propertyRepo.delete).toHaveBeenCalledWith('p1');
+      expect(redis.publish).toHaveBeenCalledWith('broker_property_deleted', expect.any(String));
+      expect(res).toEqual({ success: true, message: 'Property p1 deleted successfully' });
+    });
+
+    it('rejects deleting a property with an active booking', async () => {
+      propertyRepo.findOne.mockResolvedValue({
+        id: 'p1',
+        title: 'Villa',
+        brokersUniqueCode: 'B1',
+        allowedViewers: [
+          { customerPhone: '0700000000', status: 'booked', escrowEnabled: false, amount: 100 },
+        ],
+      });
+
+      await expect(service.deleteProperty('p1')).rejects.toThrow('active booking');
+      expect(propertyRepo.delete).not.toHaveBeenCalled();
+      expect(redis.publish).not.toHaveBeenCalled();
+    });
+
+    it('rejects deleting a property whose booking still holds escrowed funds', async () => {
+      propertyRepo.findOne.mockResolvedValue({
+        id: 'p1',
+        title: 'Villa',
+        brokersUniqueCode: 'B1',
+        allowedViewers: [
+          {
+            customerPhone: '0700000000',
+            status: 'released',
+            escrowEnabled: true,
+            escrowAmount: 4500,
+            fundsReleased: false,
+            fundsReversed: false,
+          },
+        ],
+      });
+
+      await expect(service.deleteProperty('p1')).rejects.toThrow('active booking');
+      expect(propertyRepo.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deletePropertiesByBrokerCode', () => {
+    it('deletes all broker properties when none are booked', async () => {
+      propertyRepo.find.mockResolvedValue([
+        { id: 'p1', title: 'Villa', brokersUniqueCode: 'B1', allowedViewers: [] },
+        {
+          id: 'p2',
+          title: 'Apartment',
+          brokersUniqueCode: 'B1',
+          allowedViewers: [{ customerPhone: '0700000000', status: 'released' }],
+        },
+      ]);
+
+      const res = await service.deletePropertiesByBrokerCode('B1');
+
+      expect(propertyRepo.delete).toHaveBeenCalledWith(['p1', 'p2']);
+      expect(res.deletedCount).toBe(2);
+    });
+
+    it('rejects deleting a broker\'s properties when any property is booked', async () => {
+      propertyRepo.find.mockResolvedValue([
+        { id: 'p1', title: 'Villa', brokersUniqueCode: 'B1', allowedViewers: [] },
+        {
+          id: 'p2',
+          title: 'Apartment',
+          brokersUniqueCode: 'B1',
+          allowedViewers: [{ customerPhone: '0700000000', status: 'booked' }],
+        },
+      ]);
+
+      await expect(service.deletePropertiesByBrokerCode('B1')).rejects.toThrow('active booking');
+      expect(propertyRepo.delete).not.toHaveBeenCalled();
+      expect(redis.publish).not.toHaveBeenCalled();
+    });
+  });
 });

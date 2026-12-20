@@ -23,7 +23,7 @@ import type { Preference } from './matching/domain/types';
  * Default escrow window (in days) for a booking. The customer can change it
  * from their dashboard; this is what a booking gets when no timeframe is set.
  */
-const DEFAULT_ESCROW_DAYS = 1;
+const DEFAULT_ESCROW_DAYS = 3; // 72 hours
 
 export interface BrokerBookingRow {
   id: string;
@@ -635,6 +635,16 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     return Number(viewer.escrowAmount) > 0;
   }
 
+  /**
+   * True when a property has at least one active booking or customer funds
+   * still held in escrow. Booked properties must not be deleted so booking
+   * history and escrowed funds remain intact.
+   */
+  private hasActiveBooking(property: { allowedViewers?: any[] } | null | undefined): boolean {
+    const viewers = property?.allowedViewers ?? [];
+    return viewers.some((viewer: any) => viewer && (viewer.status === 'booked' || this.viewerHoldsEscrow(viewer)));
+  }
+
   private ownsBooking(
     viewer: AllowedViewer,
     dto: { customerId?: string; customerPhone?: string; customerEmail?: string },
@@ -647,12 +657,13 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Lets the customer configure the escrow countdown for one of their
-   * bookings: the timeframe in days and whether the countdown runs at all.
-   * Disabling the countdown keeps the funds held until the customer manually
-   * releases them (no automatic reversal).
+   * bookings: the timeframe in days or minutes and whether the countdown runs
+   * at all. Passing `reset: true` re-enables the countdown at the platform
+   * default (72 hours). Disabling the countdown keeps the funds held until the
+   * customer manually releases them (no automatic reversal).
    */
   async setBookingEscrow(
-    dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; escrowDays?: number; escrowMinutes?: number; escrowEnabled?: boolean },
+    dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; escrowDays?: number; escrowMinutes?: number; escrowEnabled?: boolean; reset?: boolean },
   ): Promise<{ success: boolean; message: string; bookingCode?: string; escrowEnabled?: boolean; escrowDays?: number; escrowMinutes?: number; escrowEndsAt?: string }> {
     try {
       if (!dto.bookingCode) {
@@ -676,14 +687,40 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException('This booking is no longer active');
       }
 
-      const escrowEnabled = dto.escrowEnabled !== false;
-      const escrowDays = Math.max(1, Math.min(365, Math.floor(Number(dto.escrowDays) || DEFAULT_ESCROW_DAYS)));
+      const reset = dto.reset === true;
+      if (!reset && dto.escrowEnabled === false) {
+        // Stopping the countdown is the same as releasing the held funds to the
+        // broker so they can be withdrawn. That action is final: it marks the
+        // funds released, and later escrow changes/resets are rejected.
+        const release = await this.releaseBookingFunds({
+          bookingCode: dto.bookingCode,
+          customerId: dto.customerId,
+          customerPhone: dto.customerPhone,
+          customerEmail: dto.customerEmail,
+        });
+        const after = await this.findBookingByCode(dto.bookingCode);
+        const releasedViewer = after?.viewer;
+        return {
+          success: true,
+          message: `Countdown stopped. ${release.message}`,
+          bookingCode: dto.bookingCode,
+          escrowEnabled: false,
+          escrowDays: releasedViewer?.escrowDays ?? DEFAULT_ESCROW_DAYS,
+          escrowMinutes: releasedViewer?.escrowMinutes ?? 0,
+          escrowEndsAt: releasedViewer?.escrowEndsAt || '',
+        };
+      }
+      const escrowEnabled = true;
+      const escrowDays = reset
+        ? DEFAULT_ESCROW_DAYS
+        : Math.max(1, Math.min(365, Math.floor(Number(dto.escrowDays) || DEFAULT_ESCROW_DAYS)));
 
-      // A minute-granular countdown is a testing helper: it lets the expiry
-      // (and therefore the automatic reversal) be exercised within minutes
-      // instead of waiting for whole days. It only ever shortens the window.
-      const requestedMinutes = Math.floor(Number(dto.escrowMinutes) || 0);
-      const escrowMinutes = escrowEnabled
+      // Minute granularity lets the customer pick hours/minutes and lets the
+      // expiry (and therefore the automatic reversal) be exercised quickly.
+      // Only use it when a positive amount was actually requested, otherwise
+      // the day-based timeframe applies.
+      const requestedMinutes = reset ? 0 : Math.floor(Number(dto.escrowMinutes) || 0);
+      const escrowMinutes = escrowEnabled && requestedMinutes > 0
         ? Math.max(1, Math.min(365 * 24 * 60, requestedMinutes))
         : 0;
 
@@ -699,16 +736,18 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       await this.propertyRepo.save(property);
 
       this.logger.log(
-        `Set booking escrow for bookingCode=${dto.bookingCode}: enabled=${escrowEnabled} days=${escrowDays} minutes=${escrowMinutes} endsAt=${escrowEndsAt}`,
+        `Set booking escrow for bookingCode=${dto.bookingCode}: reset=${reset} enabled=${escrowEnabled} days=${escrowDays} minutes=${escrowMinutes} endsAt=${escrowEndsAt}`,
       );
 
       return {
         success: true,
-        message: escrowEnabled
-          ? escrowMinutes > 0
-            ? `Escrow countdown set to ${escrowMinutes} minute(s). The held funds return to you automatically if it expires.`
-            : `Escrow countdown set to ${escrowDays} day(s). The held funds return to you automatically if it expires.`
-          : 'Escrow countdown disabled. The funds stay held until you release them.',
+        message: reset
+          ? `Escrow countdown reset to ${DEFAULT_ESCROW_DAYS * 24} hours (${DEFAULT_ESCROW_DAYS} days). The held funds return to you automatically if it expires.`
+          : escrowEnabled
+            ? escrowMinutes > 0
+              ? `Escrow countdown set to ${escrowMinutes} minute(s). The held funds return to you automatically if it expires.`
+              : `Escrow countdown set to ${escrowDays} day(s). The held funds return to you automatically if it expires.`
+            : 'Escrow countdown disabled. The funds stay held until you release them.',
         bookingCode: dto.bookingCode,
         escrowEnabled,
         escrowDays,
@@ -943,7 +982,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       }
 
       const viewers = property.allowedViewers || [];
-      viewers[viewerIndex] = { ...viewer, fundsReleased: true, fundsReleasedAt: new Date().toISOString() };
+      viewers[viewerIndex] = {
+        ...viewer,
+        escrowEnabled: false,
+        fundsReleased: true,
+        fundsReleasedAt: new Date().toISOString(),
+      };
       property.allowedViewers = viewers;
       await this.propertyRepo.save(property);
 
@@ -1445,6 +1489,12 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException(`Property with id ${trimmed} not found`);
       }
 
+      if (this.hasActiveBooking(property)) {
+        throw new BadRequestException(
+          `Cannot delete property ${trimmed}: it has an active booking. Release or complete the booking before deleting.`,
+        );
+      }
+
       await this.propertyRepo.delete(trimmed);
       this.logger.log(`Deleted property ${trimmed}`);
 
@@ -1471,6 +1521,13 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
       const properties = await this.propertyRepo.find({ where: { brokersUniqueCode: brokerCode } });
       if (properties.length === 0) {
         return { success: true, message: `No properties found for broker code ${brokerCode}`, deletedCount: 0 };
+      }
+
+      const booked = properties.filter((property) => this.hasActiveBooking(property));
+      if (booked.length > 0) {
+        throw new BadRequestException(
+          `Cannot delete properties for broker ${brokerCode}: ${booked.length} propert${booked.length === 1 ? 'y has' : 'ies have'} an active booking. Release or complete the booking before deleting.`,
+        );
       }
 
       const ids = properties.map(p => p.id);

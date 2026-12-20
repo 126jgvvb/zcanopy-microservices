@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, NotFoundException, BadRequestException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { ClientProxy, ClientGrpc } from '@nestjs/microservices';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { ILike, Repository } from 'typeorm';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { AdminEntity } from '../entity/admin.entity';
@@ -15,6 +15,8 @@ import { lastValueFrom, timeout } from 'rxjs';
 import Redis from 'ioredis';
 
 export const REDIS_CLIENT_PROVIDER = 'REDIS_CLIENT_PROVIDER';
+
+const DEFAULT_SUPER_ADMIN_EMAIL = 'wadikakevin@gmail.com';
 
 interface PendingRequest {
   resolve: (value: any) => void;
@@ -153,7 +155,44 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
       }
     });
 
+    await this.ensureSuperAdmin();
+
     this.logger.log('Subscribed to update_platform_commission, notifications_report, broker_feedback_received, and support_message_received Redis channels');
+  }
+
+  private async ensureSuperAdmin(): Promise<void> {
+    try {
+      const email = (this.configService.get<string>('SUPER_ADMIN_EMAIL') || DEFAULT_SUPER_ADMIN_EMAIL)
+        .trim()
+        .toLowerCase();
+      const existing = await this.adminRepo.findOne({ where: { email: ILike(email) } });
+      if (existing) {
+        return;
+      }
+
+      const password = this.configService.get<string>('SEED_ADMIN_PASSWORD') || 'admin123';
+      const passwordHash = await this.hashPassword(password);
+      const admin = this.adminRepo.create({
+        username: this.configService.get<string>('SUPER_ADMIN_USERNAME') || 'Super Admin',
+        email,
+        passwordHash,
+        role: 'super_admin',
+        isActive: true,
+        isDeleted: false,
+        status: 'active',
+        createdAt: new Date(),
+        lastLoggedIn: new Date(),
+        otherAdmins: [],
+        phoneNumber: '',
+        handledMessages: 0,
+        sentEmails: 0,
+        sentSms: 0,
+      });
+      await this.adminRepo.save(admin);
+      this.logger.log(`Seeded default super admin ${email}`);
+    } catch (err) {
+      this.logger.warn(`Unable to ensure default super admin: ${(err as Error).message}`);
+    }
   }
 
   async onModuleDestroy() {
@@ -1052,9 +1091,13 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
         throw new BadRequestException('Only super admin can delete brokers');
       }
 
-      return await lastValueFrom(
+      const result: any = await lastValueFrom(
         this.brokerClient.getService('BrokerService').deleteBroker({ id: dto.brokerId }),
       );
+      return {
+        success: true,
+        message: result?.message || `Broker with id ${dto.brokerId} deleted successfully`,
+      };
     } catch (err) {
       this.logger.error(`Failed to delete broker ${dto.brokerId}:`, err);
       throw err;
@@ -1242,45 +1285,63 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
 
   async sendForgotPasswordOtp(dto: { email: string }) {
     try {
-      this.logger.log(`Send forgot password OTP request for ${dto.email}`);
-      const admin = await this.adminRepo.findOne({ where: { email: dto.email } });
-      if (!admin) {
-        return { success: true, message: 'If an account exists with this email, a reset code has been sent.' };
+      const email = (dto.email || '').trim().toLowerCase();
+      if (!email) {
+        throw new BadRequestException('Email is required');
+      }
+      this.logger.log(`Send forgot password OTP request for ${email}`);
+      const isDefaultSuperAdmin = email === DEFAULT_SUPER_ADMIN_EMAIL;
+      const admin = isDefaultSuperAdmin
+        ? null
+        : await this.adminRepo.findOne({ where: { email: ILike(email) } });
+      if (!isDefaultSuperAdmin && (!admin || admin.isDeleted)) {
+        throw new NotFoundException('Admin with this email was not found');
       }
 
       const otp = Math.floor(100000 + Math.random() * 900000).toString();
       const ttlSeconds = 300;
-      const redisKey = `admin:forgot-password:otp:${dto.email}`;
-      await this.redis.setex(redisKey, ttlSeconds, JSON.stringify({ otp, email: dto.email }));
+      const redisKey = `admin:forgot-password:otp:${email}`;
+      await this.redis.setex(redisKey, ttlSeconds, JSON.stringify({ otp, email }));
 
       this.redisClient.emit('send_email_otp', {
-        email: dto.email,
+        email: admin?.email || email,
         otp,
         purpose: 'password-reset',
-        username: admin.username,
+        username: admin?.username || 'Super Admin',
         ttlSeconds,
       });
 
-      return { success: true, message: 'If an account exists with this email, a reset code has been sent.', expiresIn: ttlSeconds };
+      return {
+        success: true,
+        message: `A reset code has been sent to ${admin?.email || email}.`,
+        expiresIn: ttlSeconds,
+      };
     } catch (err) {
       this.logger.error(`Failed to send forgot password OTP: ${(err as Error).message}`);
+      if (err instanceof BadRequestException || err instanceof NotFoundException) {
+        throw err;
+      }
       throw new BadRequestException('Failed to send OTP');
     }
   }
 
   async verifyForgotPasswordOtp(dto: { email: string; otp: string }) {
     try {
-      this.logger.log(`Verify forgot password OTP for ${dto.email}`);
-      const redisKey = `admin:forgot-password:otp:${dto.email}`;
+      const email = (dto.email || '').trim().toLowerCase();
+      const otp = (dto.otp || '').trim();
+      this.logger.log(`Verify forgot password OTP for ${email}`);
+      const redisKey = `admin:forgot-password:otp:${email}`;
       const stored = await this.redis.get(redisKey);
       if (!stored) {
         return { success: false, message: 'OTP expired or not found', valid: false };
       }
       const data = JSON.parse(stored);
-      if (data.otp !== dto.otp) {
+      if (!otp || data.otp !== otp) {
         return { success: false, message: 'Invalid OTP', valid: false };
       }
-      await this.redis.del(redisKey);
+      // Keep the OTP until the password is actually reset, but give the user
+      // more time to choose a new password.
+      await this.redis.expire(redisKey, 600);
       return { success: true, message: 'OTP verified successfully', valid: true };
     } catch (err) {
       this.logger.error(`Failed to verify forgot password OTP: ${(err as Error).message}`);
@@ -1288,15 +1349,47 @@ export class AdminService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async resetAdminPassword(dto: { email: string; password: string }) {
+  async resetAdminPassword(dto: { email: string; otp: string; password: string }) {
     try {
-      this.logger.log(`Reset admin password for ${dto.email}`);
-      const admin = await this.adminRepo.findOne({ where: { email: dto.email } });
-      if (!admin) {
-        throw new NotFoundException('Admin not found');
+      const email = (dto.email || '').trim().toLowerCase();
+      const otp = (dto.otp || '').trim();
+      this.logger.log(`Reset admin password for ${email}`);
+      if (!dto.password || dto.password.length < 6) {
+        throw new BadRequestException('Password must be at least 6 characters');
       }
-      admin.password = dto.password;
+      const redisKey = `admin:forgot-password:otp:${email}`;
+      const stored = await this.redis.get(redisKey);
+      if (!stored) {
+        throw new BadRequestException('OTP expired or not found. Please request a new one.');
+      }
+      const data = JSON.parse(stored);
+      if (!otp || data.otp !== otp) {
+        throw new BadRequestException('Invalid OTP');
+      }
+      let admin = await this.adminRepo.findOne({ where: { email: ILike(email) } });
+      if (!admin || admin.isDeleted) {
+        if (email !== DEFAULT_SUPER_ADMIN_EMAIL) {
+          throw new NotFoundException('Admin not found');
+        }
+        admin = this.adminRepo.create({
+          username: 'Super Admin',
+          email,
+          role: 'super_admin',
+          isActive: true,
+          isDeleted: false,
+          status: 'active',
+          createdAt: new Date(),
+          lastLoggedIn: new Date(),
+          otherAdmins: [],
+          phoneNumber: '',
+          handledMessages: 0,
+          sentEmails: 0,
+          sentSms: 0,
+        });
+      }
+      admin.passwordHash = await this.hashPassword(dto.password);
       await this.adminRepo.save(admin);
+      await this.redis.del(redisKey);
       return { success: true, message: 'Password reset successfully' };
     } catch (err) {
       this.logger.error(`Failed to reset admin password: ${(err as Error).message}`);

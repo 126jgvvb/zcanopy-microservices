@@ -226,8 +226,8 @@ export class PropertyController {
   }
 
   @GrpcMethod('PropertyService', 'SetBookingEscrow')
-  async setBookingEscrow(dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; escrowDays?: number; escrowMinutes?: number; escrowEnabled?: boolean }) {
-    this.logger.log(`Received set-booking-escrow request for bookingCode=${dto.bookingCode} days=${dto.escrowDays} minutes=${dto.escrowMinutes} enabled=${dto.escrowEnabled}`);
+  async setBookingEscrow(dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; escrowDays?: number; escrowMinutes?: number; escrowEnabled?: boolean; reset?: boolean }) {
+    this.logger.log(`Received set-booking-escrow request for bookingCode=${dto.bookingCode} days=${dto.escrowDays} minutes=${dto.escrowMinutes} enabled=${dto.escrowEnabled} reset=${dto.reset}`);
     return this.propertyService.setBookingEscrow(dto);
   }
 

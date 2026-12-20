@@ -844,6 +844,7 @@ private getEmptyBroker(): any {
             const limit = Number(query.limit) || 10;
         
             const [brokers, total] = await this.brokerRepo.findAndCount({
+                where: { isDeleted: false },
                 skip: (page - 1) * limit,
                 take: limit,
             });
@@ -1931,12 +1932,10 @@ private getEmptyBroker(): any {
                 brokerCode: data.brokerCode,
             });
 
-            this.redisClient.emit('send_property_deleted_sms', {
-                phoneNumber: broker.phoneNumber,
-                username: broker.username,
-                title: data.title,
-                brokerCode: data.brokerCode,
-            });
+            // Property deletions are high-volume. Keep the push and email
+            // confirmation above but skip the SMS so a broker is not charged
+            // (or us billed) for every single deletion. Critical payment and
+            // booking messages still go out by SMS.
         } catch (err) {
             this.logger.error(`Failed to handle broker property deleted for ${data.brokerCode}:`, err);
         }
@@ -2315,7 +2314,7 @@ private getEmptyBroker(): any {
             const limit = Number(query.limit) || 10;
         
             const [brokers, total] = await this.brokerRepo.findAndCount({
-                where: { isVerified: false },
+                where: { isVerified: false, isDeleted: false },
                 skip: (page - 1) * limit,
                 take: limit,
                 order: { createdAt: 'DESC' },
@@ -2337,6 +2336,7 @@ private getEmptyBroker(): any {
         try {
             const limit = Number(query.limit) || 10;
             const brokers = await this.brokerRepo.find({
+                where: { isDeleted: false },
                 order: { createdAt: 'DESC' },
                 take: limit,
             });
@@ -4372,7 +4372,7 @@ private getEmptyBroker(): any {
                     }
                 }
             }
-            if (!broker) {
+            if (!broker || broker.isDeleted) {
                 throw new NotFoundException('Broker not found');
             }
 
@@ -4961,7 +4961,7 @@ private getEmptyBroker(): any {
                 };
             }
 
-            const broker = await this.brokerRepo.findOne({ where: { email: dto.email } });
+            const broker = await this.brokerRepo.findOne({ where: { email: dto.email, isDeleted: false } });
             if (!broker) {
                 this.logger.warn(`Broker not found for validation: email=${dto.email}`);
                 return {

@@ -665,6 +665,7 @@ message SetBookingEscrowRequest {
   int32 escrowDays = 5;
   bool escrowEnabled = 6;
   int32 escrowMinutes = 7;
+  bool reset = 8;
 }
 
 message StopBookingEscrowReversalRequest {

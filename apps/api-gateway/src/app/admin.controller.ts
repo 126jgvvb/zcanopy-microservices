@@ -838,9 +838,13 @@ export class AdminController {
 
   @Post('forgot-password/reset')
   @ApiOperation({ summary: 'Reset admin password after OTP verification' })
-  async resetAdminPassword(@Body() body: { email: string; password: string }) {
+  async resetAdminPassword(@Body() body: { email: string; otp: string; password: string }) {
     this.logger.log(`Reset admin password request for ${body.email}`);
-    return this.proxyService.forwardToAdmin('ResetAdminPassword', body);
+    return this.proxyService.forwardToAdmin('ResetAdminPassword', {
+      email: body.email,
+      otp: body.otp,
+      password: body.password,
+    });
   }
 
   @Get('tiers')
