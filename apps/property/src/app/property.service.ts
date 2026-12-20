@@ -387,15 +387,17 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
     try {
       const rawLat = dto.coordinates?.lat ?? dto.lat;
       const rawLng = dto.coordinates?.lng ?? dto.lng;
+      // Media is now attached after the listing row exists (the app publishes the
+      // record first, then streams photos/video in the background), so a create
+      // with empty image/video arrays must be accepted. Location and coordinates
+      // stay required because the geo index and nearby queries depend on them.
       if (
         !dto.location ||
-        !Array.isArray(dto.videoUrl) ||
-        dto.videoUrl.length === 0 ||
         rawLat == null ||
         rawLng == null
       ) {
         throw new BadRequestException(
-          'location, lat, lng and videoUrl are required to create a property',
+          'location, lat and lng are required to create a property',
         );
       }
 

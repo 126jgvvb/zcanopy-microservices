@@ -55,7 +55,7 @@ import { join } from 'path';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.AUTH_SERVICE_URL || 'localhost:3002',
+            url: process.env.AUTH_SERVICE_URL || '127.0.0.1:3002',
             package: 'auth.v1',
             protoPath: join(process.cwd(), 'apps/auth-server/src/proto/auth.proto'),
           },
@@ -66,7 +66,7 @@ import { join } from 'path';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.BROKER_SERVICE_URL || 'localhost:3003',
+            url: process.env.BROKER_SERVICE_URL || '127.0.0.1:3003',
             package: 'broker.v1',
             protoPath: join(process.cwd(), 'apps/broker/src/proto/broker.proto'),
           },
@@ -77,7 +77,7 @@ import { join } from 'path';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.PROPERTY_SERVICE_URL || 'localhost:3004',
+            url: process.env.PROPERTY_SERVICE_URL || '127.0.0.1:3004',
             package: 'property.v1',
             protoPath: join(process.cwd(), 'apps/property/src/proto/property.proto'),
             maxReceiveMessageSize: 16 * 1024 * 1024,
@@ -90,7 +90,7 @@ import { join } from 'path';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.PAYMENT_SERVICE_URL || 'localhost:3005',
+            url: process.env.PAYMENT_SERVICE_URL || '127.0.0.1:3005',
             package: 'payment.v1',
             protoPath: join(process.cwd(), 'apps/payment/src/proto/payment.proto'),
           },
@@ -101,7 +101,7 @@ import { join } from 'path';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.ADMIN_SERVICE_URL || 'localhost:3006',
+            url: process.env.ADMIN_SERVICE_URL || '127.0.0.1:3006',
             package: 'admin.v1',
             protoPath: join(process.cwd(), 'apps/admin/src/proto/admin.proto'),
             maxReceiveMessageSize: 16 * 1024 * 1024,
@@ -114,7 +114,7 @@ import { join } from 'path';
         useFactory: () => ({
           transport: Transport.GRPC,
           options: {
-            url: process.env.CUSTOMER_SERVICE_URL || 'localhost:3007',
+            url: process.env.CUSTOMER_SERVICE_URL || '127.0.0.1:3007',
             package: 'customer.v1',
             protoPath: join(process.cwd(), 'apps/customer/src/proto/customer.proto'),
           },
