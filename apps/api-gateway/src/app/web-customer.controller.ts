@@ -235,6 +235,20 @@ export class WebCustomerController {
     });
   }
 
+  @Post('bookings/:bookingCode/refund')
+  @ApiOperation({ summary: 'Refuse & cancel a booking and refund the held (escrow) funds to the customer now' })
+  async refuseBookingFunds(@Param('bookingCode') bookingCode: string, @Req() req: any, @Body() body: any) {
+    const customerId = await this.getCustomerId(req);
+    this.logger.log(`Web customer refuse booking funds customerId=${customerId} bookingCode=${bookingCode}`);
+    return this.proxyService.forwardToProperty('RefuseBookingFunds', {
+      bookingCode,
+      customerId,
+      customerPhone: body?.customerPhone,
+      customerEmail: req?.user?.email || undefined,
+      reason: body?.reason,
+    });
+  }
+
   @Get('profile')
   @ApiOperation({ summary: 'Get customer profile for web dashboard' })
   async getProfile(@Req() req: any) {

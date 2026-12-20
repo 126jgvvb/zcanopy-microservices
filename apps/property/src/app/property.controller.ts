@@ -253,6 +253,12 @@ export class PropertyController {
     return this.propertyService.releaseBookingFunds(dto);
   }
 
+  @GrpcMethod('PropertyService', 'RefuseBookingFunds')
+  async refuseBookingFunds(dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; reason?: string }) {
+    this.logger.log(`Received refuse-booking-funds request for bookingCode=${dto.bookingCode}`);
+    return this.propertyService.refuseBookingFunds(dto);
+  }
+
   @GrpcMethod('PropertyService', 'SweepExpiredEscrows')
   async sweepExpiredEscrows() {
     this.logger.log('Received sweep-expired-escrows request');

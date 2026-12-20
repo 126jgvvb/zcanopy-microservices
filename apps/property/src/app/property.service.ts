@@ -1039,7 +1039,171 @@ export class PropertyService implements OnModuleInit, OnModuleDestroy {
         message: 'Funds released. The broker can now withdraw the booking payment.',
       };
     } catch (err) {
-      this.logger.error(`Failed to release booking funds for ${dto.bookingCode}:`, err);
+      this.logger.error(`Failed to release booking escrow for ${dto.bookingCode}:`, err);
+      throw err;
+    }
+  }
+
+  /**
+   * Customer-initiated refusal: cancel the booking and reverse the held escrow
+   * funds back to the customer immediately (instead of waiting for the countdown
+   * to expire). Mirrors the per-viewer reversal in `sweepExpiredEscrows` for a
+   * single booking, guarded so only the booking owner can do it.
+   */
+  async refuseBookingFunds(
+    dto: { bookingCode: string; customerId?: string; customerPhone?: string; customerEmail?: string; reason?: string },
+  ): Promise<{ success: boolean; message: string }> {
+    try {
+      if (!dto.bookingCode) {
+        throw new BadRequestException('Booking code is required');
+      }
+
+      const found = await this.findBookingByCode(dto.bookingCode);
+      if (!found) {
+        throw new BadRequestException('Booking not found');
+      }
+      const { property, viewer, viewerIndex } = found;
+
+      if (!this.ownsBooking(viewer, dto)) {
+        throw new ForbiddenException('You are not allowed to cancel this booking');
+      }
+      if (viewer.fundsReleased) {
+        throw new BadRequestException('Funds for this booking were already released to the broker');
+      }
+      if (viewer.fundsReversed) {
+        return { success: true, message: 'Funds for this booking have already been refunded to you' };
+      }
+
+      const escrowAmount = Number(viewer.escrowAmount) || 0;
+      const reason = dto.reason || 'Cancelled by customer before the escrow window ended';
+
+      // Nothing held (legacy/free booking): just close it out and re-list.
+      if (escrowAmount <= 0) {
+        const viewers = property.allowedViewers || [];
+        viewers[viewerIndex] = {
+          ...viewer,
+          escrowEnabled: false,
+          status: 'reversed',
+          fundsReversed: true,
+          fundsReversedAt: new Date().toISOString(),
+          reversalReason: reason,
+        };
+        const stillActive = viewers.some((v: any) => v && v.status === 'booked');
+        if (!stillActive) property.isAvailable = true;
+        property.allowedViewers = viewers;
+        await this.propertyRepo.save(property);
+        return { success: true, message: 'Booking cancelled.' };
+      }
+
+      // Step 1: pay the money back to the customer's mobile money number.
+      let reversal: any = null;
+      try {
+        reversal = await firstValueFrom(
+          this.paymentClient
+            .getService('PaymentService')
+            .reverseEscrowToCustomer({
+              customerPhone: viewer.customerPhone,
+              customerName: viewer.customerName,
+              customerEmail: viewer.customerEmail,
+              customerId: viewer.customerId,
+              amount: escrowAmount,
+              propertyId: property.id,
+              brokerCode: property.brokersUniqueCode,
+              bookingCode: dto.bookingCode,
+              reason,
+            })
+            .pipe(timeout(120000)),
+        );
+      } catch (payErr) {
+        this.logger.error(
+          `Failed to reverse escrow for booking ${dto.bookingCode}: ${(payErr as Error).message}`,
+        );
+      }
+
+      if (!reversal || reversal.success !== true) {
+        throw new BadRequestException(
+          reversal?.message || 'Could not refund the booking. Please try again.',
+        );
+      }
+
+      // Step 2: take the funds off the broker's held balance (best effort).
+      try {
+        await lastValueFrom(
+          this.brokerClient
+            .getService('BrokerService')
+            .reverseBookingEscrow({
+              brokerCode: property.brokersUniqueCode,
+              amount: escrowAmount,
+              bookingReference: dto.bookingCode,
+            })
+            .pipe(timeout(10000)),
+        );
+      } catch (brokerErr) {
+        this.logger.error(
+          `Failed to adjust broker held balance for booking ${dto.bookingCode}: ${(brokerErr as Error).message}`,
+        );
+      }
+
+      const viewers = property.allowedViewers || [];
+      viewers[viewerIndex] = {
+        ...viewer,
+        escrowEnabled: false,
+        status: 'reversed',
+        fundsReversed: true,
+        fundsReversedAt: new Date().toISOString(),
+        reversalReason: reason,
+      };
+      const stillActive = viewers.some((v: any) => v && v.status === 'booked');
+      if (!stillActive) property.isAvailable = true;
+      property.allowedViewers = viewers;
+      await this.propertyRepo.save(property);
+
+      this.redis.publish(
+        'broker_booking_funds_reversed',
+        JSON.stringify({
+          brokerCode: property.brokersUniqueCode,
+          propertyId: property.id,
+          propertyTitle: property.title,
+          customerName: viewer.customerName,
+          customerPhone: viewer.customerPhone,
+          amount: escrowAmount,
+          bookingCode: dto.bookingCode,
+          timestamp: new Date().toISOString(),
+        }),
+      );
+
+      if (viewer.customerId) {
+        try {
+          await lastValueFrom(
+            this.customerClient
+              .getService('CustomerService')
+              .createNotification({
+                customerId: viewer.customerId,
+                title: 'Booking cancelled',
+                body: `You cancelled your booking of "${property.title}". UGX ${escrowAmount.toLocaleString()} was refunded to ${viewer.customerPhone}.`,
+                type: 'booking',
+                dataJson: JSON.stringify({
+                  propertyId: property.id,
+                  bookingCode: dto.bookingCode,
+                  transactionCode: viewer.transactionCode,
+                }),
+              })
+              .pipe(timeout(5000)),
+          );
+        } catch (notifErr) {
+          this.logger.warn(
+            `Failed to create booking-cancelled notification for ${dto.bookingCode}: ${(notifErr as Error).message}`,
+          );
+        }
+      }
+
+      this.logger.log(`Refused booking escrow for bookingCode=${dto.bookingCode} amount=${escrowAmount}`);
+      return {
+        success: true,
+        message: `Booking cancelled. UGX ${escrowAmount.toLocaleString()} is being refunded to ${viewer.customerPhone}.`,
+      };
+    } catch (err) {
+      this.logger.error(`Failed to refuse booking escrow for ${dto.bookingCode}:`, err);
       throw err;
     }
   }

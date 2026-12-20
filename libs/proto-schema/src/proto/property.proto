@@ -34,6 +34,7 @@ service PropertyService {
   rpc StopBookingEscrowReversal (StopBookingEscrowReversalRequest) returns (StopBookingEscrowReversalResponse);
   rpc ResumeBookingEscrowReversal (ResumeBookingEscrowReversalRequest) returns (ResumeBookingEscrowReversalResponse);
   rpc ReleaseBookingFunds (ReleaseBookingFundsRequest) returns (ReleaseBookingFundsResponse);
+  rpc RefuseBookingFunds (RefuseBookingFundsRequest) returns (RefuseBookingFundsResponse);
   rpc SweepExpiredEscrows (SweepExpiredEscrowsRequest) returns (SweepExpiredEscrowsResponse);
   rpc SearchPropertiesByBrokerTitle (SearchPropertiesByBrokerTitleRequest) returns (SearchPropertiesByBrokerTitleResponse);
   rpc DeletePropertiesByBrokerCode (DeletePropertiesByBrokerCodeRequest) returns (DeletePropertiesByBrokerCodeResponse);
@@ -520,6 +521,9 @@ message GetPropertyDetailsForCustomerResponse {
   string measurement = 23;
   double areaSqm = 24;
   bool hasVideoTour = 25;
+  double price = 26;
+  double brokerBookingFee = 27;
+  string brokerBrandName = 28;
 }
 
 message GetCustomerBookingsRequest {
@@ -706,6 +710,19 @@ message ReleaseBookingFundsRequest {
 }
 
 message ReleaseBookingFundsResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message RefuseBookingFundsRequest {
+  string bookingCode = 1;
+  string customerPhone = 2;
+  string customerId = 3;
+  string customerEmail = 4;
+  string reason = 5;
+}
+
+message RefuseBookingFundsResponse {
   bool success = 1;
   string message = 2;
 }
